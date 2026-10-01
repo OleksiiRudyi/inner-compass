@@ -14,6 +14,33 @@ data class GnssSnapshot(
     val averageCn0: Double = 0.0,
     val maxCn0: Float = 0f,
     val averageAgc: Double? = null,
-    val gnssTimeNanos: Long? = null,
-    val lastMeasurementAgeMs: Long? = null
+    val gnssTimeNanos: Long? = null
+)
+
+data class RawGnssMeasurement(
+    val recordedAtMillis: Long,
+    val epochGnssTimeNanos: Long,
+    val svid: Int,
+    val constellationType: Int,
+    val cn0DbHz: Double,
+    val automaticGainControlLevelDb: Double?,
+    val carrierFrequencyHz: Float?,
+    val state: Int,
+    val receivedSvTimeNanos: Long?,
+    val receivedSvTimeUncertaintyNanos: Long?,
+    val fullBiasNanos: Long?,
+    val biasNanos: Double?,
+    val timeOffsetNanos: Double,
+    val accumulatedDeltaRangeState: Int,
+    val accumulatedDeltaRangeMeters: Double?,
+    val accumulatedDeltaRangeUncertaintyMeters: Double?,
+    val multipathIndicator: Int,
+    val basebandCn0DbHz: Double?,
+    val pseudorangeRateMetersPerSecond: Double,
+    val pseudorangeRateUncertaintyMetersPerSecond: Double,
+    val snrInDb: Double?,
+    val codeType: String?,
+    val fullInterSignalBiasNanos: Double?,
+    val satelliteInterSignalBiasNanos: Double?,
+    val hardwareClockDiscontinuityCount: Int
 )

@@ -5,37 +5,59 @@ import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.LocationManager
 import android.os.Build
-import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class GnssMonitor(context: Context) {
+class GnssMonitor(
+    context: Context,
+    private val onRawMeasurements: (List<RawGnssMeasurement>) -> Unit = {},
+    private val shouldCollectRawMeasurements: () -> Boolean = { true }
+) {
 
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
     private val _snapshot = MutableStateFlow(GnssSnapshot())
     val snapshot: StateFlow<GnssSnapshot> = _snapshot.asStateFlow()
+    private val _rawMeasurements = MutableStateFlow<List<RawGnssMeasurement>>(emptyList())
+    val rawMeasurements: StateFlow<List<RawGnssMeasurement>> = _rawMeasurements.asStateFlow()
 
     private val statusCallback = object : GnssStatus.Callback() {
+
+        override fun onStarted() {
+            // GNSS engine started
+        }
+
+        override fun onStopped() {
+            // GNSS engine stopped
+        }
+
+        override fun onFirstFix(ttffMillis: Int) {
+            // First GNSS fix
+        }
+
         override fun onSatelliteStatusChanged(status: GnssStatus) {
-            val satellites = buildList {
-                for (i in 0 until status.satelliteCount) {
-                    add(
-                        SatelliteInfo(
-                            svid = status.getSvid(i),
-                            constellation = status.getConstellationType(i),
-                            cn0DbHz = status.getCn0DbHz(i),
-                            agcDb = null,
-                            usedInFix = status.usedInFix(i)
-                        )
+
+            val satellites = mutableListOf<SatelliteInfo>()
+
+            for (i in 0 until status.satelliteCount) {
+
+                satellites.add(
+                    SatelliteInfo(
+                        svid = status.getSvid(i),
+                        constellation = status.getConstellationType(i),
+                        cn0DbHz = status.getCn0DbHz(i),
+                        agcDb = null,
+                        usedInFix = status.usedInFix(i)
                     )
-                }
+                )
             }
 
-            updateSnapshot(satellites = satellites)
+            updateSnapshot(
+                satellites = satellites
+            )
         }
     }
 
@@ -46,49 +68,147 @@ class GnssMonitor(context: Context) {
             override fun onGnssMeasurementsReceived(
                 event: GnssMeasurementsEvent
             ) {
+
                 val measurements = event.measurements
-
-                val cn0Values = measurements
-                    .map { it.cn0DbHz }
-                    .filter { it.isFinite() && it > 0f }
-
-                val agcValues = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    measurements
-                        .mapNotNull { it.agcDb }
-                        .filter { it.isFinite() }
-                } else {
-                    emptyList()
+                val recordedAtMillis = System.currentTimeMillis()
+                val clock = event.clock
+                val rawMeasurements = measurements.map { measurement ->
+                        val adrState = measurement.accumulatedDeltaRangeState
+                        RawGnssMeasurement(
+                            recordedAtMillis = recordedAtMillis,
+                            epochGnssTimeNanos = clock.timeNanos,
+                            svid = measurement.svid,
+                            constellationType = measurement.constellationType,
+                            cn0DbHz = measurement.cn0DbHz,
+                            automaticGainControlLevelDb = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                measurement.hasAutomaticGainControlLevelDb()
+                            ) measurement.automaticGainControlLevelDb else null,
+                            carrierFrequencyHz = if (measurement.hasCarrierFrequencyHz()) {
+                                measurement.carrierFrequencyHz
+                            } else null,
+                            state = measurement.state,
+                            receivedSvTimeNanos = measurement.receivedSvTimeNanos
+                                .takeUnless { it == Long.MAX_VALUE },
+                            receivedSvTimeUncertaintyNanos = measurement.receivedSvTimeUncertaintyNanos
+                                .takeUnless { it == Long.MAX_VALUE },
+                            fullBiasNanos = if (clock.hasFullBiasNanos()) clock.fullBiasNanos else null,
+                            biasNanos = if (clock.hasBiasNanos()) clock.biasNanos else null,
+                            timeOffsetNanos = measurement.timeOffsetNanos,
+                            accumulatedDeltaRangeState = adrState,
+                            accumulatedDeltaRangeMeters = if (
+                                adrState and android.location.GnssMeasurement.ADR_STATE_VALID != 0
+                            ) measurement.accumulatedDeltaRangeMeters else null,
+                            accumulatedDeltaRangeUncertaintyMeters = if (
+                                adrState and android.location.GnssMeasurement.ADR_STATE_VALID != 0
+                            ) measurement.accumulatedDeltaRangeUncertaintyMeters else null,
+                            multipathIndicator = measurement.multipathIndicator,
+                            basebandCn0DbHz = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && measurement.hasBasebandCn0DbHz()
+                            ) measurement.basebandCn0DbHz else null,
+                            pseudorangeRateMetersPerSecond = measurement.pseudorangeRateMetersPerSecond,
+                            pseudorangeRateUncertaintyMetersPerSecond = measurement.pseudorangeRateUncertaintyMetersPerSecond,
+                            snrInDb = if (measurement.hasSnrInDb()) measurement.snrInDb else null,
+                            codeType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && measurement.hasCodeType()) {
+                                measurement.codeType
+                            } else null,
+                            fullInterSignalBiasNanos = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && measurement.hasFullInterSignalBiasNanos()
+                            ) measurement.fullInterSignalBiasNanos else null,
+                            satelliteInterSignalBiasNanos = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && measurement.hasSatelliteInterSignalBiasNanos()
+                            ) measurement.satelliteInterSignalBiasNanos else null,
+                            hardwareClockDiscontinuityCount = clock.hardwareClockDiscontinuityCount
+                        )
                 }
+                _rawMeasurements.value = rawMeasurements
+                if (shouldCollectRawMeasurements()) onRawMeasurements(rawMeasurements)
 
-                val now = SystemClock.elapsedRealtime()
+                val cn0Values: List<Float> = measurements
+                    .map { measurement ->
+                        measurement.cn0DbHz.toFloat()
+                    }
+                    .filter { cn0 ->
+                        cn0.isFinite() && cn0 > 0f
+                    }
+
+                /*
+                 * AGC is optional in Android raw GNSS measurements.
+                 *
+                 * The correct Android API property is:
+                 * automaticGainControlLevelDb
+                 */
+                val agcValues =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
+                        measurements
+                            .mapNotNull { measurement ->
+
+                                if (
+                                    measurement.hasAutomaticGainControlLevelDb()
+                                ) {
+                                    measurement.automaticGainControlLevelDb
+                                } else {
+                                    null
+                                }
+                            }
+                            .filter { agc ->
+                                agc.isFinite()
+                            }
+
+                    } else {
+                        emptyList()
+                    }
 
                 updateSnapshot(
                     measurementCount = measurements.size,
-                    averageCn0 = cn0Values.averageOrZero(),
-                    maxCn0 = cn0Values.maxOrNull() ?: 0f,
-                    averageAgc = agcValues.averageOrNull(),
-                    gnssTimeNanos = event.clock.timeNanos,
-                    lastMeasurementAgeMs = now - event.clock.timeNanos.toMillisApprox()
+                    averageCn0 =
+                        if (cn0Values.isNotEmpty()) {
+                            cn0Values.average()
+                        } else {
+                            0.0
+                        },
+                    maxCn0 =
+                        cn0Values.maxOrNull() ?: 0f,
+                    averageAgc =
+                        if (agcValues.isNotEmpty()) {
+                            agcValues.average()
+                        } else {
+                            null
+                        },
+                    gnssTimeNanos = event.clock.timeNanos
                 )
             }
         }
 
     fun start() {
-        locationManager.registerGnssStatusCallback(statusCallback)
+
+        locationManager.registerGnssStatusCallback(
+            statusCallback
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            locationManager.registerGnssMeasurementsCallback(measurementsCallback)
+
+            locationManager.registerGnssMeasurementsCallback(
+                measurementsCallback
+            )
         }
     }
 
     fun stop() {
+
         runCatching {
-            locationManager.unregisterGnssStatusCallback(statusCallback)
+            locationManager.unregisterGnssStatusCallback(
+                statusCallback
+            )
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+
             runCatching {
-                locationManager.unregisterGnssMeasurementsCallback(measurementsCallback)
+                locationManager.unregisterGnssMeasurementsCallback(
+                    measurementsCallback
+                )
             }
         }
     }
@@ -99,29 +219,30 @@ class GnssMonitor(context: Context) {
         averageCn0: Double? = null,
         maxCn0: Float? = null,
         averageAgc: Double? = null,
-        gnssTimeNanos: Long? = null,
-        lastMeasurementAgeMs: Long? = null
+        gnssTimeNanos: Long? = null
     ) {
+
         val current = _snapshot.value
+
         _snapshot.value = current.copy(
-            satellites = satellites ?: current.satellites,
-            measurementCount = measurementCount ?: current.measurementCount,
-            averageCn0 = averageCn0 ?: current.averageCn0,
-            maxCn0 = maxCn0 ?: current.maxCn0,
-            averageAgc = when {
-                averageAgc != null -> averageAgc
-                else -> current.averageAgc
-            },
-            gnssTimeNanos = gnssTimeNanos ?: current.gnssTimeNanos,
-            lastMeasurementAgeMs = lastMeasurementAgeMs ?: current.lastMeasurementAgeMs
+
+            satellites =
+                satellites ?: current.satellites,
+
+            measurementCount =
+                measurementCount ?: current.measurementCount,
+
+            averageCn0 =
+                averageCn0 ?: current.averageCn0,
+
+            maxCn0 =
+                maxCn0 ?: current.maxCn0,
+
+            averageAgc =
+                averageAgc ?: current.averageAgc,
+
+            gnssTimeNanos =
+                gnssTimeNanos ?: current.gnssTimeNanos
         )
     }
-
-    private fun List<Float>.averageOrZero(): Double =
-        if (isEmpty()) 0.0 else average()
-
-    private fun List<Float>.averageOrNull(): Double? =
-        if (isEmpty()) null else average()
-
-    private fun Long.toMillisApprox(): Long = this / 1_000_000L
 }
