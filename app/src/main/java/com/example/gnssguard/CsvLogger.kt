@@ -132,7 +132,7 @@ class CsvLogger(context: Context) {
             rows.forEach { row ->
                 val fields = listOf(
                     Instant.ofEpochMilli(row.recordedAtMillis).toString(),
-                    row.epochGnssTimeNanos.toString(), row.svid.toString(), row.constellationType.toString(),
+                    row.measurementClockTimeNanos.toString(), row.svid.toString(), row.constellationType.toString(),
                     row.cn0DbHz.csv(), row.automaticGainControlLevelDb.csv(), row.carrierFrequencyHz.csv(),
                     row.state.toString(), row.receivedSvTimeNanos.csv(),
                     row.receivedSvTimeUncertaintyNanos.csv(), row.fullBiasNanos.csv(), row.biasNanos.csv(),
@@ -218,7 +218,7 @@ class CsvLogger(context: Context) {
     companion object {
         private val FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
         private const val SNAPSHOT_HEADER = "timestamp,latitude,longitude,accuracy,speed,bearing,satellitesVisible,satellitesUsedInFix,rawMeasurementCount,averageCn0,maxCn0,averageAgc,gnssTimeNanos,gpsCount,glonassCount,galileoCount,beidouCount,qzssCount,navicCount,sbasCount"
-        private const val MEASUREMENT_HEADER = "recordedAt,epochGnssTimeNanos,svid,constellationType,cn0DbHz,automaticGainControlLevelDb,carrierFrequencyHz,state,receivedSvTimeNanos,receivedSvTimeUncertaintyNanos,fullBiasNanos,biasNanos,timeOffsetNanos,accumulatedDeltaRangeState,accumulatedDeltaRangeMeters,accumulatedDeltaRangeUncertaintyMeters,multipathIndicator,basebandCn0DbHz,pseudorangeRateMetersPerSecond,pseudorangeRateUncertaintyMetersPerSecond,snrInDb,codeType,fullInterSignalBiasNanos,satelliteInterSignalBiasNanos,hardwareClockDiscontinuityCount"
+        private const val MEASUREMENT_HEADER = "recordedAt,measurementClockTimeNanos,svid,constellationType,cn0DbHz,automaticGainControlLevelDb,carrierFrequencyHz,state,receivedSvTimeNanos,receivedSvTimeUncertaintyNanos,fullBiasNanos,biasNanos,timeOffsetNanos,accumulatedDeltaRangeState,accumulatedDeltaRangeMeters,accumulatedDeltaRangeUncertaintyMeters,multipathIndicator,basebandCn0DbHz,pseudorangeRateMetersPerSecond,pseudorangeRateUncertaintyMetersPerSecond,snrInDb,codeType,fullInterSignalBiasNanos,satelliteInterSignalBiasNanos,hardwareClockDiscontinuityCount"
         private fun Number?.csv(): String = when (this) {
             null -> ""
             is Double -> takeIf { isFinite() }?.toString() ?: ""

@@ -19,7 +19,7 @@ data class GnssSnapshot(
 
 data class RawGnssMeasurement(
     val recordedAtMillis: Long,
-    val epochGnssTimeNanos: Long,
+    val measurementClockTimeNanos: Long,
     val svid: Int,
     val constellationType: Int,
     val cn0DbHz: Double,

@@ -76,7 +76,7 @@ class GnssMonitor(
                         val adrState = measurement.accumulatedDeltaRangeState
                         RawGnssMeasurement(
                             recordedAtMillis = recordedAtMillis,
-                            epochGnssTimeNanos = clock.timeNanos,
+                            measurementClockTimeNanos = clock.timeNanos,
                             svid = measurement.svid,
                             constellationType = measurement.constellationType,
                             cn0DbHz = measurement.cn0DbHz,
