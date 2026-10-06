@@ -176,7 +176,7 @@ class GnssMonitor(
                         } else {
                             null
                         },
-                    gnssTimeNanos = event.clock.timeNanos
+                    measurementClockTimeNanos = event.clock.timeNanos
                 )
             }
         }
@@ -219,7 +219,7 @@ class GnssMonitor(
         averageCn0: Double? = null,
         maxCn0: Float? = null,
         averageAgc: Double? = null,
-        gnssTimeNanos: Long? = null
+        measurementClockTimeNanos: Long? = null
     ) {
 
         val current = _snapshot.value
@@ -241,8 +241,8 @@ class GnssMonitor(
             averageAgc =
                 averageAgc ?: current.averageAgc,
 
-            gnssTimeNanos =
-                gnssTimeNanos ?: current.gnssTimeNanos
+            measurementClockTimeNanos =
+                measurementClockTimeNanos ?: current.measurementClockTimeNanos
         )
     }
 }

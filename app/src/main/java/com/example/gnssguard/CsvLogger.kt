@@ -117,7 +117,7 @@ class CsvLogger(context: Context) {
                 location?.takeIf { it.hasBearing() }?.bearing?.toDouble().csv(),
                 satellites.size.toString(), satellites.count { it.usedInFix }.toString(),
                 snapshot.measurementCount.toString(), snapshot.averageCn0.csv(), snapshot.maxCn0.toDouble().csv(),
-                snapshot.averageAgc.csv(), snapshot.gnssTimeNanos?.toString().orEmpty()
+                snapshot.averageAgc.csv(), snapshot.measurementClockTimeNanos?.toString().orEmpty()
             ) + counts.map(Int::toString)
             snapshotOutput?.apply { write(fields.joinToString(",")); newLine(); flush() }
         } catch (error: Exception) {
@@ -217,7 +217,7 @@ class CsvLogger(context: Context) {
 
     companion object {
         private val FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
-        private const val SNAPSHOT_HEADER = "timestamp,latitude,longitude,accuracy,speed,bearing,satellitesVisible,satellitesUsedInFix,rawMeasurementCount,averageCn0,maxCn0,averageAgc,gnssTimeNanos,gpsCount,glonassCount,galileoCount,beidouCount,qzssCount,navicCount,sbasCount"
+        private const val SNAPSHOT_HEADER = "timestamp,latitude,longitude,accuracy,speed,bearing,satellitesVisible,satellitesUsedInFix,rawMeasurementCount,averageCn0,maxCn0,averageAgc,measurementClockTimeNanos,gpsCount,glonassCount,galileoCount,beidouCount,qzssCount,navicCount,sbasCount"
         private const val MEASUREMENT_HEADER = "recordedAt,measurementClockTimeNanos,svid,constellationType,cn0DbHz,automaticGainControlLevelDb,carrierFrequencyHz,state,receivedSvTimeNanos,receivedSvTimeUncertaintyNanos,fullBiasNanos,biasNanos,timeOffsetNanos,accumulatedDeltaRangeState,accumulatedDeltaRangeMeters,accumulatedDeltaRangeUncertaintyMeters,multipathIndicator,basebandCn0DbHz,pseudorangeRateMetersPerSecond,pseudorangeRateUncertaintyMetersPerSecond,snrInDb,codeType,fullInterSignalBiasNanos,satelliteInterSignalBiasNanos,hardwareClockDiscontinuityCount"
         private fun Number?.csv(): String = when (this) {
             null -> ""

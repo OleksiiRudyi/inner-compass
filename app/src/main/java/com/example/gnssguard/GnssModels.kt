@@ -14,7 +14,7 @@ data class GnssSnapshot(
     val averageCn0: Double = 0.0,
     val maxCn0: Float = 0f,
     val averageAgc: Double? = null,
-    val gnssTimeNanos: Long? = null
+    val measurementClockTimeNanos: Long? = null
 )
 
 data class RawGnssMeasurement(
