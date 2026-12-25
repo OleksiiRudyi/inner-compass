@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.location.GnssStatus
 import android.location.GnssMeasurement
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
@@ -41,36 +44,53 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var gnssMonitor: GnssMonitor
-    private lateinit var locationRepository: LocationRepository
-    private lateinit var csvLogger: CsvLogger
-    private var monitoringStarted by mutableStateOf(false)
+    private lateinit var controller: MonitoringController
+
+    /** What to do once location permission is granted (the button the user pressed). */
+    private var pendingStartRecording = false
+
+    /** True when the permission request came from the "I'm here" button, not from monitoring. */
+    private var pendingStartNav = false
 
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { result ->
             if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-                startMonitoring()
+                if (pendingStartNav) startNavAssist()
+                else MonitoringService.start(this, startRecording = pendingStartRecording)
             }
+            pendingStartRecording = false
+            pendingStartNav = false
         }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        reconnectCarIfUsbAttached(intent)
+    }
+
+    /** Opened by plugging in the CANable: USB permission is granted now, connect if navigation or recording needs it. */
+    private fun reconnectCarIfUsbAttached(intent: android.content.Intent?) {
+        if (intent?.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            com.example.gnssguard.nav.can.CarBus.reconnect()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        csvLogger = CsvLogger(this)
-        gnssMonitor = GnssMonitor(
-            this,
-            onRawMeasurements = csvLogger::appendRawMeasurements,
-            shouldCollectRawMeasurements = { csvLogger.isRecording }
-        )
-        locationRepository = LocationRepository(this)
+        reconnectCarIfUsbAttached(intent)
+        controller = MonitoringController.get(this)
 
         setContent {
-            val snapshot by gnssMonitor.snapshot.collectAsState()
-            val rawMeasurements by gnssMonitor.rawMeasurements.collectAsState()
-            val location by locationRepository.location.collectAsState()
-            val recording by csvLogger.state.collectAsState()
+            val snapshot by controller.gnssMonitor.snapshot.collectAsState()
+            val rawMeasurements by controller.gnssMonitor.rawMeasurements.collectAsState()
+            val location by controller.locationRepository.location.collectAsState()
+            val recording by controller.csvLogger.state.collectAsState()
+            val monitoring by controller.monitoring.collectAsState()
+            val detector by controller.detectorState.collectAsState()
+            val navStatus by com.example.gnssguard.nav.NavAssistService.status.collectAsState()
+            val carState by com.example.gnssguard.nav.can.CarBus.state.collectAsState()
+            val canRecording by controller.canRecorder.status.collectAsState()
 
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -79,23 +99,37 @@ class MainActivity : ComponentActivity() {
                         snapshot = snapshot,
                         rawMeasurements = rawMeasurements,
                         recording = recording,
-                        monitoringStarted = monitoringStarted,
+                        carStatus = when {
+                            canRecording.recording && carState is com.example.gnssguard.nav.can.GsUsbCanReader.State.Running ->
+                                "${carState.label} • ${canRecording.frames} frames recorded" +
+                                    if (canRecording.dropped > 0) " (${canRecording.dropped} dropped)" else ""
+                            canRecording.recording || navStatus.running -> carState.label
+                            else -> canRecording.message
+                        },
+                        monitoringStarted = monitoring,
+                        detector = detector,
+                        navRunning = navStatus.running,
+                        onNavToggle = {
+                            if (navStatus.running) com.example.gnssguard.nav.NavAssistService.stop(this)
+                            else startNavAssist()
+                        },
                         onMonitoringToggle = {
-                            if (monitoringStarted) stopMonitoring()
-                            else requestLocationPermission()
+                            if (monitoring) MonitoringService.stop(this)
+                            else startMonitoring(startRecording = false)
                         },
                         onRecordingToggle = {
-                            if (recording.isRecording) csvLogger.stop()
-                            else csvLogger.start({ gnssMonitor.snapshot.value }, { locationRepository.location.value })
+                            when {
+                                recording.isRecording -> controller.stopRecording()
+                                monitoring -> controller.startRecording()
+                                // Recording needs monitoring: start both together.
+                                else -> startMonitoring(startRecording = true)
+                            }
                         }
                     )
                 }
             }
         }
-
-        if (hasLocationPermission()) {
-            startMonitoring()
-        }
+        // Monitoring is intentionally NOT started automatically; the user presses START MONITORING.
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -104,33 +138,47 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-    private fun requestLocationPermission() {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
+    /** "I'm here" floating button: needs location permission and "Display over other apps". */
+    private fun startNavAssist() {
+        if (!hasLocationPermission()) {
+            pendingStartNav = true
+            permissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
-        )
+            return
+        }
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            android.widget.Toast.makeText(
+                this, "Allow GNSS Resilience to display over other apps, then tap the button again",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+        com.example.gnssguard.nav.NavAssistService.start(this)
     }
 
-    private fun startMonitoring() {
-        if (monitoringStarted) return
-        monitoringStarted = true
-        gnssMonitor.start()
-        locationRepository.start()
-    }
-
-    private fun stopMonitoring() {
-        if (!monitoringStarted) return
-        gnssMonitor.stop()
-        locationRepository.stop()
-        monitoringStarted = false
-    }
-
-    override fun onDestroy() {
-        stopMonitoring()
-        csvLogger.shutdown()
-        super.onDestroy()
+    private fun startMonitoring(startRecording: Boolean) {
+        val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (hasLocationPermission() && !needsNotificationPermission) {
+            MonitoringService.start(this, startRecording)
+            return
+        }
+        pendingStartRecording = startRecording
+        val permissions = buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            // Optional: without it the service still runs, its notification is just hidden.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permissionLauncher.launch(permissions.toTypedArray())
     }
 }
 
@@ -140,29 +188,64 @@ private fun GnssScreen(
     snapshot: GnssSnapshot,
     rawMeasurements: List<RawGnssMeasurement>,
     recording: CsvLogger.RecordingState,
+    carStatus: String,
     monitoringStarted: Boolean,
+    detector: DetectorState?,
+    navRunning: Boolean,
+    onNavToggle: () -> Unit,
     onMonitoringToggle: () -> Unit,
     onRecordingToggle: () -> Unit
 ) {
     val used = snapshot.satellites.count { it.usedInFix }
+    // Ticks once per second so "N s ago" labels stay current even when no new data arrives.
+    val nowElapsedMillis by androidx.compose.runtime.produceState(SystemClock.elapsedRealtime()) {
+        while (true) {
+            value = SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // targetSdk 35 draws edge-to-edge: keep content clear of the status and navigation bars.
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = "GNSS Guard",
-            style = MaterialTheme.typography.headlineMedium
-        )
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val versionLabel = remember {
+            runCatching {
+                val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                "v${info.versionName} (${info.longVersionCode})"
+            }.getOrDefault("v?")
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.Top
+        ) {
+            Text(
+                text = "GNSS Resilience",
+                style = MaterialTheme.typography.headlineMedium
+            )
+            Text(
+                text = versionLabel,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
 
         Text(
             text = "Phase 1 • GNSS Monitor",
             style = MaterialTheme.typography.bodyMedium
         )
         Text(if (recording.isRecording) "Recording: ${recording.message}" else recording.message)
+        if (carStatus.isNotEmpty()) Text(carStatus, style = MaterialTheme.typography.bodySmall)
+
+        Spacer(Modifier.height(10.dp))
+        val lastFixAgeSeconds = location?.let { (nowElapsedMillis - it.elapsedRealtimeNanos / 1_000_000L) / 1000 }
+        IntegrityBanner(monitoringStarted, detector, lastFixAgeSeconds)
 
         Spacer(Modifier.height(10.dp))
         HorizontalDivider()
@@ -170,26 +253,27 @@ private fun GnssScreen(
 
         Text("LOCATION", style = MaterialTheme.typography.titleMedium)
 
+        if (!monitoringStarted) {
+            Text("Monitoring is off")
+        }
         if (location != null) {
-            Text("Latitude: %.7f".format(location.latitude))
-            Text("Longitude: %.7f".format(location.longitude))
-            Text("Accuracy: %.1f m".format(location.accuracy))
-
-            val speed = if (location.hasSpeed()) {
-                location.speed * 3.6f
-            } else {
-                0f
-            }
-
-            val bearing = if (location.hasBearing()) {
-                location.bearing
-            } else {
-                0f
-            }
-
-            Text("Speed: %.1f km/h".format(speed))
-            Text("Bearing: %.1f°".format(bearing))
-        } else {
+            val ageSeconds = (nowElapsedMillis - location.elapsedRealtimeNanos / 1_000_000L) / 1000
+            Text(
+                "Last fix: ${ageText(ageSeconds)}",
+                color = if (ageSeconds > 5) MaterialTheme.colorScheme.error else Color.Unspecified
+            )
+            Text("Latitude: %.7f".format(Locale.US, location.latitude))
+            Text("Longitude: %.7f".format(Locale.US, location.longitude))
+            Text(
+                "Accuracy: " + if (location.hasAccuracy()) "%.1f m".format(Locale.US, location.accuracy) else "N/A"
+            )
+            Text(
+                "Speed: " + if (location.hasSpeed()) "%.1f km/h".format(Locale.US, location.speed * 3.6f) else "N/A"
+            )
+            Text(
+                "Bearing: " + if (location.hasBearing()) "%.1f°".format(Locale.US, location.bearing) else "N/A"
+            )
+        } else if (monitoringStarted) {
             Text("Waiting for GNSS location...")
         }
 
@@ -198,6 +282,21 @@ private fun GnssScreen(
         Spacer(Modifier.height(10.dp))
 
         Text("GNSS SUMMARY", style = MaterialTheme.typography.titleMedium)
+        if (monitoringStarted) {
+            Text(
+                "GNSS engine: ${if (snapshot.engineRunning) "running" else "not running"}",
+                style = MaterialTheme.typography.bodySmall
+            )
+            val statusAge = snapshot.statusUpdatedAtElapsedMillis?.let { (nowElapsedMillis - it) / 1000 }
+            val rawAge = snapshot.measurementsUpdatedAtElapsedMillis?.let { (nowElapsedMillis - it) / 1000 }
+            val stale = statusAge == null || statusAge > 5
+            Text(
+                "Satellite data: " + (statusAge?.let(::ageText) ?: "none received this session") +
+                    " • Raw: " + (rawAge?.let(::ageText) ?: "none"),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (stale) MaterialTheme.colorScheme.error else Color.Unspecified
+            )
+        }
         Text("Satellites visible: ${snapshot.satellites.size}")
         Text("Used in fix: $used")
         Text("Raw measurements: ${snapshot.measurementCount}")
@@ -256,9 +355,75 @@ private fun GnssScreen(
             }
         }
 
+        Spacer(Modifier.height(6.dp))
+        Button(
+            onClick = onNavToggle,
+            modifier = Modifier.fillMaxWidth(),
+            colors = if (navRunning) {
+                ButtonDefaults.buttonColors(containerColor = Color(0xFFEF9A9A), contentColor = Color(0xFF3E1717))
+            } else {
+                ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+            }
+        ) {
+            Text(
+                if (navRunning) "TURN OFF \"I'M HERE\" (REAL GPS BACK)" else "SHOW \"I'M HERE\" BUTTON OVER MAPS",
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        }
+        Text(
+            "Needs GNSS Resilience as the mock location app (Developer options > Select mock location app).",
+            style = MaterialTheme.typography.bodySmall
+        )
+
         Spacer(Modifier.height(10.dp))
         ConstellationDashboard(snapshot, rawMeasurements)
     }
+}
+
+private fun ageText(seconds: Long): String = when {
+    seconds < 2 -> "now"
+    seconds < 120 -> "$seconds s ago"
+    seconds < 7200 -> "${seconds / 60} min ago"
+    else -> "${seconds / 3600} h ago"
+}
+
+@androidx.compose.runtime.Composable
+private fun IntegrityBanner(monitoringStarted: Boolean, detector: DetectorState?, lastFixAgeSeconds: Long?) {
+    val (label, background, foreground) = when {
+        !monitoringStarted -> Triple("Integrity: monitoring off", Color(0xFFE0E0E0), Color(0xFF424242))
+        detector == null -> Triple("Integrity: starting…", Color(0xFFE0E0E0), Color(0xFF424242))
+        detector.integrity == IntegrityState.SPOOF_SUSPECTED ->
+            Triple("SPOOFING SUSPECTED — do not trust position", Color(0xFFC62828), Color.White)
+        detector.integrity == IntegrityState.INTEGRITY_ANOMALY ->
+            Triple("Integrity anomaly — position may be wrong", Color(0xFFF9A825), Color(0xFF3E2700))
+        detector.integrity == IntegrityState.NORMAL ->
+            Triple("Integrity: normal", Color(0xFF2E7D32), Color.White)
+        else -> Triple("Integrity: unknown (${qualityText(detector.quality)})", Color(0xFFE0E0E0), Color(0xFF424242))
+    }
+    Surface(color = background, contentColor = foreground, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(label, style = MaterialTheme.typography.titleLarge)
+            if (monitoringStarted) {
+                Text(
+                    "Last fix: " + (lastFixAgeSeconds?.let(::ageText) ?: "none yet"),
+                    style = MaterialTheme.typography.headlineSmall
+                )
+            }
+            if (detector != null && monitoringStarted && detector.evidence.isNotEmpty()) {
+                Text(
+                    detector.evidence.joinToString(", ") { it.name.lowercase().replace('_', ' ') },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+private fun qualityText(quality: GnssQualityState): String = when (quality) {
+    GnssQualityState.OK -> "GNSS ok"
+    GnssQualityState.GNSS_DEGRADED -> "GNSS degraded"
+    GnssQualityState.GNSS_LOST -> "GNSS lost"
 }
 
 @androidx.compose.runtime.Composable
@@ -310,6 +475,10 @@ private fun ConstellationDashboard(
             val statusSatellites = if (isOther) otherStatus else snapshot.satellites.filter { it.constellation == type }
             val signals = if (isOther) otherRaw else rawMeasurements.filter { it.constellationType == type }
             val usedCount = statusSatellites.count { it.usedInFix }
+            val statusSvids = statusSatellites.map { it.svid }.toSet()
+            // Satellites with raw measurements but no entry in the latest GnssStatus callback.
+            val rawOnlyCount = signals.map { it.svid }.distinct().count { it !in statusSvids }
+            val rawOnlyText = if (rawOnlyCount > 0) " • +$rawOnlyCount raw only" else ""
             val isExpanded = expandedConstellations[type] ?: true
 
             Row(
@@ -320,7 +489,7 @@ private fun ConstellationDashboard(
             ) {
                 Text(if (isExpanded) "▼" else "▶", style = MaterialTheme.typography.bodySmall)
                 Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text("${statusSatellites.size} / $usedCount used", style = MaterialTheme.typography.bodySmall)
+                Text("${statusSatellites.size} / $usedCount used$rawOnlyText", style = MaterialTheme.typography.bodySmall)
             }
 
             if (isExpanded) {
@@ -332,7 +501,11 @@ private fun ConstellationDashboard(
                         .padding(start = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text("Visible ${statusSatellites.size} • Used in fix $usedCount", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Visible ${statusSatellites.size} • Used in fix $usedCount$rawOnlyText" +
+                            if (rawOnlyCount > 0) " (marked ?)" else "",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Text(
                         "C/N0 avg ${cn0.takeIf { it.isNotEmpty() }?.average()?.let { "%.1f".format(Locale.US, it) } ?: "N/A"} • " +
                             "max ${cn0.maxOrNull()?.let { "%.1f".format(Locale.US, it) } ?: "N/A"} dB-Hz",

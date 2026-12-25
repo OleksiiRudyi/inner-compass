@@ -10,7 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class LocationRepository(context: Context) {
+class LocationRepository(
+    context: Context,
+    private val onLocation: (Location) -> Unit = {}
+) {
 
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -20,7 +23,10 @@ class LocationRepository(context: Context) {
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
+            // Our own "I'm here" mock fixes must never feed the detector or the logs as real GNSS.
+            if (isMockFix(location)) return
             _location.value = location
+            onLocation(location)
         }
 
         override fun onProviderEnabled(provider: String) = Unit
@@ -44,3 +50,8 @@ class LocationRepository(context: Context) {
         locationManager.removeUpdates(listener)
     }
 }
+
+@Suppress("DEPRECATION")
+private fun isMockFix(location: Location): Boolean =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) location.isMock
+    else location.isFromMockProvider

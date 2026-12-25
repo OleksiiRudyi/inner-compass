@@ -80,6 +80,8 @@ data class DetectorInput(
     val longitude: Double? = null,
     val accuracyMeters: Float? = null,
     val reportedSpeedMps: Float? = null,
+    /** When the fix was computed, on the same clock as [timestampMillis] (now - fix age). Null falls back to [timestampMillis]. */
+    val fixTimeMillis: Long? = null,
     val satellitesVisible: Int = 0,
     val satellitesUsedInFix: Int = 0,
     val rawMeasurementCount: Int = 0,
@@ -106,6 +108,8 @@ data class DetectorConfig(
     val evidenceWindowMillis: Long = 5_000L,
     /** Position pairs farther apart than this are not comparable for geographic evidence. */
     val maximumGeographicComparisonGapMillis: Long = evidenceWindowMillis,
+    /** Position pairs closer together than this are treated as the same fix and not compared. */
+    val minimumGeographicComparisonIntervalMillis: Long = 200L,
     val cleanRecoveryMillis: Long = 5_000L,
     val suspicionHoldMillis: Long = 10_000L,
     val minimumPersistentEvidenceSpanMillis: Long = 1_000L,
@@ -114,7 +118,13 @@ data class DetectorConfig(
     val minimumAccuracyForPositionMeters: Float = 100f,
     val minimumPositionJumpMeters: Double = 1_000.0,
     val maximumDerivedSpeedMps: Double = 120.0,
-    val stationaryDistanceMeters: Double = 10.0,
+    /**
+     * Stationary-with-speed evidence fires when the distance between two fixes falls short of
+     * reportedSpeed x elapsed by more than this + both accuracies + [stationaryShortfallRelative]
+     * of the expected distance. Clean 1 Hz driving data (2026-12-20) shows at most ~1.6 m shortfall.
+     */
+    val stationaryShortfallMeters: Double = 2.0,
+    val stationaryShortfallRelative: Double = 0.2,
     val stationaryReportedSpeedMps: Double = 5.0,
     val speedMismatchAbsoluteMps: Double = 15.0,
     val speedMismatchRelative: Double = 0.75,
@@ -144,6 +154,8 @@ data class DetectorConfig(
 ) {
     init {
         require(evidenceWindowMillis > 0)
+        require(stationaryShortfallMeters.isFinite() && stationaryShortfallMeters >= 0.0)
+        require(stationaryShortfallRelative.isFinite() && stationaryShortfallRelative >= 0.0)
         require(maximumGeographicComparisonGapMillis > 0)
         require(cleanRecoveryMillis >= 0)
         require(suspicionHoldMillis >= 0)

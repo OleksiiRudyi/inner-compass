@@ -6,6 +6,7 @@ import android.location.GnssStatus
 import android.location.Location
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,35 +32,47 @@ class CsvLogger(context: Context) {
     private var task: ScheduledFuture<*>? = null
     private var snapshotOutput: BufferedWriter? = null
     private var measurementOutput: BufferedWriter? = null
+    private var motionOutput: BufferedWriter? = null
     private var fileUri: android.net.Uri? = null
     private var measurementFileUri: android.net.Uri? = null
+    private var motionFileUri: android.net.Uri? = null
     private var currentFileName: String? = null
     private val rawQueueLock = Any()
     private val rawQueue = ArrayDeque<RawGnssMeasurement>()
     private var acceptingRawMeasurements = false
+    private val motionQueue = ArrayDeque<MotionSample>()
 
     @Synchronized
-    fun start(snapshot: () -> GnssSnapshot, location: () -> Location?) {
+    fun start(
+        sessionTime: String = newSessionTime(),
+        snapshot: () -> GnssSnapshot,
+        location: () -> Location?,
+        detector: () -> DetectorState? = { null }
+    ) {
         if (_state.value.isRecording) return
         synchronized(rawQueueLock) {
             rawQueue.clear()
+            motionQueue.clear()
             acceptingRawMeasurements = true
         }
         _state.value = RecordingState(isRecording = true, message = "Creating CSV…")
         executor.execute {
             try {
-                val sessionTime = LocalDateTime.now().format(FILE_TIME)
                 val name = "gnss_log_$sessionTime.csv"
                 val measurementName = "gnss_measurements_$sessionTime.csv"
+                val motionName = "gnss_motion_$sessionTime.csv"
                 currentFileName = name
                 fileUri = createCsv(name)
                 measurementFileUri = createCsv(measurementName)
+                motionFileUri = createCsv(motionName)
                 snapshotOutput = openWriter(fileUri!!).apply { write(SNAPSHOT_HEADER); newLine(); flush() }
                 measurementOutput = openWriter(measurementFileUri!!).apply { write(MEASUREMENT_HEADER); newLine(); flush() }
+                motionOutput = openWriter(motionFileUri!!).apply { write(MOTION_HEADER); newLine(); flush() }
                 _state.value = RecordingState(true, name)
                 task = executor.scheduleAtFixedRate({
-                    writeRow(snapshot(), location())
+                    writeRow(snapshot(), location(), detector())
                     writeRawRows(drainRawQueue())
+                    writeMotionRows(drainMotionQueue())
                 }, 0, 1, TimeUnit.SECONDS)
             } catch (error: Exception) {
                 synchronized(rawQueueLock) {
@@ -81,6 +94,7 @@ class CsvLogger(context: Context) {
         _state.value = _state.value.copy(message = "Finishing CSV…")
         executor.execute {
             writeRawRows(drainRawQueue())
+            writeMotionRows(drainMotionQueue())
             closeAndPublish()
         }
     }
@@ -92,13 +106,66 @@ class CsvLogger(context: Context) {
         }
     }
 
+    fun appendMotionSample(sample: MotionSample) {
+        synchronized(rawQueueLock) {
+            if (acceptingRawMeasurements) motionQueue.addLast(sample)
+        }
+    }
+
+    /** Records every GNSS location fix with its elapsedRealtimeNanos for alignment with motion sensors. */
+    fun appendLocationFix(location: Location) {
+        appendMotionSample(
+            MotionSample(
+                type = "FIX",
+                elapsedRealtimeNanos = location.elapsedRealtimeNanos,
+                wallTimeMillis = location.time,
+                location = Location(location)
+            )
+        )
+    }
+
+    private fun drainMotionQueue(): List<MotionSample> = synchronized(rawQueueLock) {
+        buildList(motionQueue.size) {
+            while (motionQueue.isNotEmpty()) add(motionQueue.removeFirst())
+        }
+    }
+
+    private fun writeMotionRows(rows: List<MotionSample>) {
+        val writer = motionOutput ?: return
+        try {
+            rows.forEach { row ->
+                val v = row.values
+                val loc = row.location
+                val fields = listOf(
+                    row.type,
+                    row.elapsedRealtimeNanos.toString(),
+                    row.wallTimeMillis?.let { Instant.ofEpochMilli(it).toString() }.orEmpty(),
+                    v.getOrNull(0)?.toDouble().csv(), v.getOrNull(1)?.toDouble().csv(),
+                    v.getOrNull(2)?.toDouble().csv(), v.getOrNull(3)?.toDouble().csv(),
+                    row.accuracy?.toString().orEmpty(),
+                    loc?.latitude.csv(), loc?.longitude.csv(),
+                    loc?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble().csv(),
+                    loc?.takeIf { it.hasSpeed() }?.speed?.toDouble().csv(),
+                    loc?.takeIf { it.hasBearing() }?.bearing?.toDouble().csv(),
+                    loc?.provider.orEmpty()
+                )
+                writer.write(fields.joinToString(","))
+                writer.newLine()
+            }
+            if (rows.isNotEmpty()) writer.flush()
+        } catch (error: Exception) {
+            task?.cancel(false)
+            closeAndPublish("Recording stopped: ${error.localizedMessage ?: "write error"}")
+        }
+    }
+
     private fun drainRawQueue(): List<RawGnssMeasurement> = synchronized(rawQueueLock) {
         buildList(rawQueue.size) {
             while (rawQueue.isNotEmpty()) add(rawQueue.removeFirst())
         }
     }
 
-    private fun writeRow(snapshot: GnssSnapshot, location: Location?) {
+    private fun writeRow(snapshot: GnssSnapshot, location: Location?, detector: DetectorState?) {
         try {
             val satellites = snapshot.satellites
             val counts = listOf(
@@ -118,7 +185,16 @@ class CsvLogger(context: Context) {
                 satellites.size.toString(), satellites.count { it.usedInFix }.toString(),
                 snapshot.measurementCount.toString(), snapshot.averageCn0.csv(), snapshot.maxCn0.toDouble().csv(),
                 snapshot.averageAgc.csv(), snapshot.measurementClockTimeNanos?.toString().orEmpty()
-            ) + counts.map(Int::toString)
+            ) + counts.map(Int::toString) + listOf(
+                // When the fix was actually produced, so an old (e.g. spoofed) fix is not mistaken for a fresh one.
+                location?.time?.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).toString() }.orEmpty(),
+                location?.let {
+                    ((SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000L).toString()
+                }.orEmpty(),
+                detector?.integrity?.name.orEmpty(),
+                detector?.quality?.name.orEmpty(),
+                detector?.integrityScore.csv()
+            )
             snapshotOutput?.apply { write(fields.joinToString(",")); newLine(); flush() }
         } catch (error: Exception) {
             task?.cancel(false)
@@ -175,16 +251,20 @@ class CsvLogger(context: Context) {
         synchronized(rawQueueLock) {
             acceptingRawMeasurements = false
             rawQueue.clear()
+            motionQueue.clear()
         }
         task?.cancel(false)
         task = null
         runCatching { snapshotOutput?.flush() }
         runCatching { measurementOutput?.flush() }
+        runCatching { motionOutput?.flush() }
         runCatching { snapshotOutput?.close() }
         runCatching { measurementOutput?.close() }
+        runCatching { motionOutput?.close() }
         snapshotOutput = null
         measurementOutput = null
-        listOfNotNull(fileUri, measurementFileUri).forEach { uri ->
+        motionOutput = null
+        listOfNotNull(fileUri, measurementFileUri, motionFileUri).forEach { uri ->
             if (deleteFiles) {
                 runCatching { appContext.contentResolver.delete(uri, null, null) }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -197,6 +277,7 @@ class CsvLogger(context: Context) {
         }
         fileUri = null
         measurementFileUri = null
+        motionFileUri = null
         val savedName = currentFileName
         currentFileName = null
         _state.value = RecordingState(
@@ -217,8 +298,12 @@ class CsvLogger(context: Context) {
 
     companion object {
         private val FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
-        private const val SNAPSHOT_HEADER = "timestamp,latitude,longitude,accuracy,speed,bearing,satellitesVisible,satellitesUsedInFix,rawMeasurementCount,averageCn0,maxCn0,averageAgc,measurementClockTimeNanos,gpsCount,glonassCount,galileoCount,beidouCount,qzssCount,navicCount,sbasCount"
+
+        /** The yyyyMMdd_HHmmss stamp shared by all files of one recording (CSV and CAN). */
+        fun newSessionTime(): String = LocalDateTime.now().format(FILE_TIME)
+        private const val SNAPSHOT_HEADER = "timestamp,latitude,longitude,accuracy,speed,bearing,satellitesVisible,satellitesUsedInFix,rawMeasurementCount,averageCn0,maxCn0,averageAgc,measurementClockTimeNanos,gpsCount,glonassCount,galileoCount,beidouCount,qzssCount,navicCount,sbasCount,fixTime,fixAgeMillis,integrityState,qualityState,integrityScore"
         private const val MEASUREMENT_HEADER = "recordedAt,measurementClockTimeNanos,svid,constellationType,cn0DbHz,automaticGainControlLevelDb,carrierFrequencyHz,state,receivedSvTimeNanos,receivedSvTimeUncertaintyNanos,fullBiasNanos,biasNanos,timeOffsetNanos,accumulatedDeltaRangeState,accumulatedDeltaRangeMeters,accumulatedDeltaRangeUncertaintyMeters,multipathIndicator,basebandCn0DbHz,pseudorangeRateMetersPerSecond,pseudorangeRateUncertaintyMetersPerSecond,snrInDb,codeType,fullInterSignalBiasNanos,satelliteInterSignalBiasNanos,hardwareClockDiscontinuityCount"
+        private const val MOTION_HEADER = "type,elapsedRealtimeNanos,wallTime,x,y,z,w,sensorAccuracy,latitude,longitude,horizontalAccuracy,speed,bearing,provider"
         private fun Number?.csv(): String = when (this) {
             null -> ""
             is Double -> takeIf { isFinite() }?.toString() ?: ""

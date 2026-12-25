@@ -16,7 +16,8 @@ class GnssIntegrityDetector(
         val timestampMillis: Long,
         val latitude: Double,
         val longitude: Double,
-        val accuracyMeters: Double?
+        val accuracyMeters: Double?,
+        val reportedSpeedMps: Double?
     )
 
     private data class EvidenceEvent(
@@ -101,7 +102,10 @@ class GnssIntegrityDetector(
         if (accuracy != null && (!accuracy.isFinite() || accuracy < 0.0 || accuracy > config.minimumAccuracyForPositionMeters)) {
             return null
         }
-        return PositionSample(input.timestampMillis, lat, lon, accuracy)
+        val speed = input.reportedSpeedMps?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+        // Compare positions by the time the fix was computed, not by when this epoch ran, so a
+        // repeated (not yet refreshed) fix is not mistaken for a car that stopped moving.
+        return PositionSample(input.fixTimeMillis ?: input.timestampMillis, lat, lon, accuracy, speed)
     }
 
     private fun collectGeographicEvidence(
@@ -117,6 +121,9 @@ class GnssIntegrityDetector(
         val previous = previousPosition
         if (previous != null && position.timestampMillis > previous.timestampMillis) {
             val elapsedMillis = position.timestampMillis - previous.timestampMillis
+            // The same fix seen again (fix-time rounding gives a few ms of jitter) carries no new
+            // geographic information; keep the older sample as the comparison baseline.
+            if (elapsedMillis < config.minimumGeographicComparisonIntervalMillis) return
             if (elapsedMillis > config.maximumGeographicComparisonGapMillis) {
                 previousPosition = position
                 return
@@ -130,18 +137,22 @@ class GnssIntegrityDetector(
                     evidence += EvidenceType.POSITION_JUMP
                 }
             }
-            val reportedSpeed = input.reportedSpeedMps?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+            val reportedSpeed = position.reportedSpeedMps
             val previousAccuracy = previous.accuracyMeters
             val currentAccuracy = position.accuracyMeters
-            val stationaryTolerance = if (previousAccuracy != null && currentAccuracy != null) {
-                config.stationaryDistanceMeters + previousAccuracy + currentAccuracy
-            } else {
-                null
-            }
-            if (stationaryTolerance != null && distance <= stationaryTolerance && reportedSpeed != null &&
+            if (previousAccuracy != null && currentAccuracy != null && reportedSpeed != null &&
                 reportedSpeed >= config.stationaryReportedSpeedMps
             ) {
-                evidence += EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED
+                // The position must fall short of the distance the reported speed implies for this
+                // interval. A fixed distance threshold is wrong: at 1 Hz a car at 18-40 km/h moves
+                // less than 11 m per fix, which the old rule read as "stationary".
+                val meanSpeed = previous.reportedSpeedMps?.let { (it + reportedSpeed) / 2.0 } ?: reportedSpeed
+                val expectedDistance = meanSpeed * elapsedSeconds
+                val tolerance = config.stationaryShortfallMeters + previousAccuracy + currentAccuracy +
+                    config.stationaryShortfallRelative * expectedDistance
+                if (expectedDistance - distance > tolerance) {
+                    evidence += EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED
+                }
             }
             if (reportedSpeed != null) {
                 val difference = abs(derivedSpeed - reportedSpeed)

@@ -5,6 +5,7 @@ import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.LocationManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,11 @@ class GnssMonitor(
     private val statusCallback = object : GnssStatus.Callback() {
 
         override fun onStarted() {
-            // GNSS engine started
+            _snapshot.value = _snapshot.value.copy(engineRunning = true)
         }
 
         override fun onStopped() {
-            // GNSS engine stopped
+            _snapshot.value = _snapshot.value.copy(engineRunning = false)
         }
 
         override fun onFirstFix(ttffMillis: Int) {
@@ -58,6 +59,7 @@ class GnssMonitor(
             updateSnapshot(
                 satellites = satellites
             )
+            _snapshot.value = _snapshot.value.copy(statusUpdatedAtElapsedMillis = SystemClock.elapsedRealtime())
         }
     }
 
@@ -123,6 +125,7 @@ class GnssMonitor(
                 }
                 _rawMeasurements.value = rawMeasurements
                 if (shouldCollectRawMeasurements()) onRawMeasurements(rawMeasurements)
+                _snapshot.value = _snapshot.value.copy(measurementsUpdatedAtElapsedMillis = SystemClock.elapsedRealtime())
 
                 val cn0Values: List<Float> = measurements
                     .map { measurement ->
@@ -170,6 +173,7 @@ class GnssMonitor(
                         },
                     maxCn0 =
                         cn0Values.maxOrNull() ?: 0f,
+                    clearAgc = agcValues.isEmpty(),
                     averageAgc =
                         if (agcValues.isNotEmpty()) {
                             agcValues.average()
@@ -196,6 +200,9 @@ class GnssMonitor(
     }
 
     fun stop() {
+        // Clear everything so the UI never shows values from a previous session as if current.
+        _snapshot.value = GnssSnapshot()
+        _rawMeasurements.value = emptyList()
 
         runCatching {
             locationManager.unregisterGnssStatusCallback(
@@ -219,7 +226,8 @@ class GnssMonitor(
         averageCn0: Double? = null,
         maxCn0: Float? = null,
         averageAgc: Double? = null,
-        measurementClockTimeNanos: Long? = null
+        measurementClockTimeNanos: Long? = null,
+        clearAgc: Boolean = false
     ) {
 
         val current = _snapshot.value
@@ -239,7 +247,7 @@ class GnssMonitor(
                 maxCn0 ?: current.maxCn0,
 
             averageAgc =
-                averageAgc ?: current.averageAgc,
+                if (clearAgc) null else averageAgc ?: current.averageAgc,
 
             measurementClockTimeNanos =
                 measurementClockTimeNanos ?: current.measurementClockTimeNanos

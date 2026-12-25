@@ -43,14 +43,72 @@ class GnssIntegrityDetectorTest {
     @Test
     fun stationaryPositionWithReportedSpeedFirstCreatesAnomalyThenSuspicion() {
         val detector = GnssIntegrityDetector()
-        detector.update(healthyInput(0, speed = 8f))
-        val anomaly = detector.update(healthyInput(1_000, speed = 8f))
-        val result = detector.update(healthyInput(2_500, speed = 8f))
+        detector.update(healthyInput(0, speed = 20f))
+        val anomaly = detector.update(healthyInput(1_000, speed = 20f))
+        val result = detector.update(healthyInput(2_500, speed = 20f))
 
         assertTrue(EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED in anomaly.evidence)
         assertEquals(IntegrityState.INTEGRITY_ANOMALY, anomaly.integrity)
         assertEquals(IntegrityState.SPOOF_SUSPECTED, result.integrity)
         assertTrue(EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED in result.evidence)
+    }
+
+    @Test
+    fun normalCityDrivingAtOneHertzIsNotStationaryEvidence() {
+        // 2026-12-20 regression: 5-11 m/s with 1 s fixes moves less than 10 m + accuracies per fix.
+        for (speed in listOf(5.5f, 8f, 11f, 20f)) {
+            val detector = GnssIntegrityDetector()
+            var result = detector.update(healthyInput(0, longitude = BASE_LONGITUDE, accuracy = 0.5f, speed = speed))
+            for (second in 1..10) {
+                result = detector.update(
+                    healthyInput(
+                        second * 1_000L,
+                        longitude = BASE_LONGITUDE + second * speed / METERS_PER_DEGREE_LONGITUDE,
+                        accuracy = 0.5f,
+                        speed = speed
+                    )
+                )
+                assertFalse(EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED in result.evidence)
+                assertTrue(result.evidence.intersect(geographicEvidence).isEmpty())
+            }
+            assertEquals(IntegrityState.NORMAL, result.integrity)
+        }
+    }
+
+    @Test
+    fun positionFallingFarShortOfReportedSpeedIsStationaryEvidence() {
+        val detector = GnssIntegrityDetector()
+        detector.update(healthyInput(0, longitude = BASE_LONGITUDE, accuracy = 1f, speed = 12f))
+        // Reported 12 m/s but the position moves 1 m per second.
+        val first = detector.update(
+            healthyInput(1_000, longitude = BASE_LONGITUDE + 1.0 / METERS_PER_DEGREE_LONGITUDE, accuracy = 1f, speed = 12f)
+        )
+        val second = detector.update(
+            healthyInput(2_000, longitude = BASE_LONGITUDE + 2.0 / METERS_PER_DEGREE_LONGITUDE, accuracy = 1f, speed = 12f)
+        )
+
+        assertTrue(EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED in first.evidence)
+        assertEquals(IntegrityState.SPOOF_SUSPECTED, second.integrity)
+    }
+
+    @Test
+    fun repeatedFixIsNotComparedWithItself() {
+        val detector = GnssIntegrityDetector()
+        detector.update(healthyInput(0, accuracy = 0.5f, speed = 20f).copy(fixTimeMillis = 0))
+        // The detector epoch runs again before a new fix arrives: same fix, 1-3 ms rounding jitter.
+        val repeated = detector.update(healthyInput(1_000, accuracy = 0.5f, speed = 20f).copy(fixTimeMillis = 2))
+        val next = detector.update(
+            healthyInput(
+                2_000,
+                longitude = BASE_LONGITUDE + 20.0 / METERS_PER_DEGREE_LONGITUDE,
+                accuracy = 0.5f,
+                speed = 20f
+            ).copy(fixTimeMillis = 1_000)
+        )
+
+        assertTrue(repeated.evidence.intersect(geographicEvidence).isEmpty())
+        assertTrue(next.evidence.intersect(geographicEvidence).isEmpty())
+        assertEquals(IntegrityState.NORMAL, next.integrity)
     }
 
     @Test
@@ -375,9 +433,9 @@ class GnssIntegrityDetectorTest {
 
     private fun detectorAfterGeographicSpoof(): GnssIntegrityDetector {
         val detector = GnssIntegrityDetector()
-        detector.update(healthyInput(0, speed = 8f))
-        detector.update(healthyInput(1_000, speed = 8f))
-        val suspected = detector.update(healthyInput(2_500, speed = 8f))
+        detector.update(healthyInput(0, speed = 20f))
+        detector.update(healthyInput(1_000, speed = 20f))
+        val suspected = detector.update(healthyInput(2_500, speed = 20f))
         assertEquals(IntegrityState.SPOOF_SUSPECTED, suspected.integrity)
         return detector
     }
@@ -439,6 +497,12 @@ class GnssIntegrityDetectorTest {
     private fun features(vararg svids: Int): RawGnssFeatures {
         val ids = svids.map { RawSignalId(constellationType = 1, svid = it, carrierFrequencyHz = 1_575_420_000L) }.toSet()
         return RawGnssFeatures(signalIds = ids)
+    }
+
+    private companion object {
+        const val BASE_LONGITUDE = 24.5000
+        // At latitude 48.2000 one degree of longitude is about 74.2 km.
+        val METERS_PER_DEGREE_LONGITUDE = 111_320.0 * kotlin.math.cos(Math.toRadians(48.2000))
     }
 
     private val geographicEvidence = setOf(

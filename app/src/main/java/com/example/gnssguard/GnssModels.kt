@@ -14,7 +14,13 @@ data class GnssSnapshot(
     val averageCn0: Double = 0.0,
     val maxCn0: Float = 0f,
     val averageAgc: Double? = null,
-    val measurementClockTimeNanos: Long? = null
+    val measurementClockTimeNanos: Long? = null,
+    /** True between GnssStatus.Callback onStarted and onStopped. */
+    val engineRunning: Boolean = false,
+    /** SystemClock.elapsedRealtime() of the last satellite status callback, null if none this session. */
+    val statusUpdatedAtElapsedMillis: Long? = null,
+    /** SystemClock.elapsedRealtime() of the last raw measurement callback, null if none this session. */
+    val measurementsUpdatedAtElapsedMillis: Long? = null
 )
 
 data class RawGnssMeasurement(
