@@ -35,6 +35,8 @@ enum class EvidenceType {
     GNSS_TIME_MISMATCH,
     /** Too far from the last trusted place for the time that has passed. */
     UNREACHABLE_PLACE,
+    /** Outside the country of the mobile network the phone is on. */
+    OUTSIDE_NETWORK_COUNTRY,
     RF_ANOMALY,
     AGC_TRANSITION,
     CN0_TRANSITION,
@@ -90,6 +92,7 @@ data class DetectorInput(
     val gnssTimeMillis: Long? = null,
     /** Result of [TrustedPlace.canReach]; null if no trusted place is known. */
     val reachableFromTrustedPlace: Boolean? = null,
+    val insideNetworkCountry: Boolean? = null,
     val satellitesVisible: Int = 0,
     val satellitesUsedInFix: Int = 0,
     val rawMeasurementCount: Int = 0,
@@ -192,7 +195,8 @@ data class DetectorConfig(
                     EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED,
                     EvidenceType.REPORTED_VS_DERIVED_SPEED_INCONSISTENCY -> 0.35
                     EvidenceType.GNSS_TIME_MISMATCH,
-                    EvidenceType.UNREACHABLE_PLACE -> 0.5
+                    EvidenceType.UNREACHABLE_PLACE,
+                    EvidenceType.OUTSIDE_NETWORK_COUNTRY -> 0.5
                     EvidenceType.RF_ANOMALY,
                     EvidenceType.AGC_TRANSITION,
                     EvidenceType.CN0_TRANSITION -> 0.15

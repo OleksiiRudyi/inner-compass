@@ -4,6 +4,7 @@ import android.content.Context
 import android.location.GnssMeasurement
 import android.location.Location
 import android.os.SystemClock
+import android.telephony.TelephonyManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,8 @@ class MonitoringController private constructor(context: Context) {
     private val detectorExecutor = Executors.newSingleThreadScheduledExecutor()
     private var detectorTask: ScheduledFuture<*>? = null
     private var detector = GnssIntegrityDetector()
+    /** Its country codes need no permission. */
+    private val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val prefs = context.getSharedPreferences("trusted_place", Context.MODE_PRIVATE)
     @Volatile
     private var trustedPlace: TrustedPlace? = prefs.takeIf { it.contains("time") }?.let {
@@ -117,6 +120,12 @@ class MonitoringController private constructor(context: Context) {
             val fixTimeMillis = location?.elapsedRealtimeNanos?.takeIf { it > 0L }?.let {
                 nowMillis - (SystemClock.elapsedRealtimeNanos() - it) / 1_000_000L
             }
+            val place = location?.let {
+                PlaceCheck.of(
+                    it.latitude, it.longitude, nowMillis, trustedPlace,
+                    telephony?.networkCountryIso?.ifEmpty { null }, telephony?.simCountryIso?.ifEmpty { null }
+                )
+            }
             val input = DetectorInput(
                 timestampMillis = nowMillis,
                 latitude = location?.latitude,
@@ -125,7 +134,8 @@ class MonitoringController private constructor(context: Context) {
                 reportedSpeedMps = location?.takeIf { it.hasSpeed() }?.speed,
                 fixTimeMillis = fixTimeMillis,
                 gnssTimeMillis = location?.time?.takeIf { it > 0L },
-                reachableFromTrustedPlace = location?.let { trustedPlace?.canReach(it.latitude, it.longitude, nowMillis) },
+                reachableFromTrustedPlace = place?.reachable,
+                insideNetworkCountry = place?.inCountry,
                 satellitesVisible = snapshot.satellites.size,
                 satellitesUsedInFix = snapshot.satellites.count { it.usedInFix },
                 rawMeasurementCount = snapshot.measurementCount,
@@ -135,8 +145,8 @@ class MonitoringController private constructor(context: Context) {
             )
             val state = detector.update(input)
             normalEpochs = if (state.integrity == IntegrityState.NORMAL && state.quality == GnssQualityState.OK) normalEpochs + 1 else 0
-            // Only after a minute without any doubt, then once a minute.
-            if (location != null && normalEpochs > 0 && normalEpochs % 60 == 0) setTrustedPlace(location.latitude, location.longitude)
+            // Only after a minute without any doubt, then once a minute, and only if something besides GNSS confirms it.
+            if (location != null && place?.canBeTrusted == true && normalEpochs > 0 && normalEpochs % 60 == 0) setTrustedPlace(location.latitude, location.longitude)
             if (_monitoring.value) _detectorState.value = state
         } catch (error: Exception) {
             // Never let a detector problem kill the scheduled task or the app.

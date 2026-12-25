@@ -102,6 +102,7 @@ class GnssIntegrityDetector(
             evidence += EvidenceType.GNSS_TIME_MISMATCH
         }
         if (input.reachableFromTrustedPlace == false) evidence += EvidenceType.UNREACHABLE_PLACE
+        if (input.insideNetworkCountry == false) evidence += EvidenceType.OUTSIDE_NETWORK_COUNTRY
     }
 
     private fun validPosition(input: DetectorInput): PositionSample? {
@@ -382,7 +383,8 @@ class GnssIntegrityDetector(
             hasPersistentFamilyEvent(EvidenceType.POSITION_JUMP) ||
             hasPersistentFamilyEvent(EvidenceType.IMPOSSIBLE_DERIVED_SPEED) ||
             hasPersistentFamilyEvent(EvidenceType.GNSS_TIME_MISMATCH) ||
-            hasPersistentFamilyEvent(EvidenceType.UNREACHABLE_PLACE)
+            hasPersistentFamilyEvent(EvidenceType.UNREACHABLE_PLACE) ||
+            hasPersistentFamilyEvent(EvidenceType.OUTSIDE_NETWORK_COUNTRY)
     }
 
     private fun calculateIntegrityScore(now: Long): Double {
@@ -455,7 +457,8 @@ class GnssIntegrityDetector(
             EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED,
             EvidenceType.REPORTED_VS_DERIVED_SPEED_INCONSISTENCY,
             EvidenceType.GNSS_TIME_MISMATCH,
-            EvidenceType.UNREACHABLE_PLACE
+            EvidenceType.UNREACHABLE_PLACE,
+            EvidenceType.OUTSIDE_NETWORK_COUNTRY
         )
     }
 }

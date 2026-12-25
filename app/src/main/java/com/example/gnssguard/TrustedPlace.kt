@@ -15,7 +15,7 @@ data class TrustedPlace(val latitude: Double, val longitude: Double, val timeMil
         return distanceMeters(latitude, longitude) <= MARGIN_M + MAX_TRAVEL_SPEED_MPS * seconds
     }
 
-    private fun distanceMeters(lat: Double, lon: Double): Double {
+    fun distanceMeters(lat: Double, lon: Double): Double {
         val a = sin(Math.toRadians(lat - latitude) / 2).pow(2) +
             cos(Math.toRadians(latitude)) * cos(Math.toRadians(lat)) * sin(Math.toRadians(lon - longitude) / 2).pow(2)
         return 2 * 6_371_000.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
