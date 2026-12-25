@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import com.example.gnssguard.nav.NavLogRow
+import com.example.gnssguard.nav.ReceiverFix
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +43,13 @@ class CsvLogger(context: Context) {
     private val rawQueue = ArrayDeque<RawGnssMeasurement>()
     private var acceptingRawMeasurements = false
     private val motionQueue = ArrayDeque<MotionSample>()
+    private var navOutput: BufferedWriter? = null
+    private var navFileUri: android.net.Uri? = null
+    private var navSessionTime = ""
+    private val navQueue = ArrayDeque<NavLogRow>()
+    private var receiverOutput: BufferedWriter? = null
+    private var receiverFileUri: android.net.Uri? = null
+    private val receiverQueue = ArrayDeque<ReceiverFix>()
 
     @Synchronized
     fun start(
@@ -53,6 +62,8 @@ class CsvLogger(context: Context) {
         synchronized(rawQueueLock) {
             rawQueue.clear()
             motionQueue.clear()
+            navQueue.clear()
+            receiverQueue.clear()
             acceptingRawMeasurements = true
         }
         _state.value = RecordingState(isRecording = true, message = "Creating CSV…")
@@ -62,6 +73,7 @@ class CsvLogger(context: Context) {
                 val measurementName = "gnss_measurements_$sessionTime.csv"
                 val motionName = "gnss_motion_$sessionTime.csv"
                 currentFileName = name
+                navSessionTime = sessionTime
                 fileUri = createCsv(name)
                 measurementFileUri = createCsv(measurementName)
                 motionFileUri = createCsv(motionName)
@@ -73,6 +85,8 @@ class CsvLogger(context: Context) {
                     writeRow(snapshot(), location(), detector())
                     writeRawRows(drainRawQueue())
                     writeMotionRows(drainMotionQueue())
+                    writeNavRows(drainNavQueue())
+                    writeReceiverRows(drainReceiverQueue())
                 }, 0, 1, TimeUnit.SECONDS)
             } catch (error: Exception) {
                 synchronized(rawQueueLock) {
@@ -95,6 +109,8 @@ class CsvLogger(context: Context) {
         executor.execute {
             writeRawRows(drainRawQueue())
             writeMotionRows(drainMotionQueue())
+            writeNavRows(drainNavQueue())
+            writeReceiverRows(drainReceiverQueue())
             closeAndPublish()
         }
     }
@@ -122,6 +138,61 @@ class CsvLogger(context: Context) {
                 location = Location(location)
             )
         )
+    }
+
+    /** "I'm here" taps and the app's own position estimate; only kept while recording. */
+    fun appendNavRow(row: NavLogRow) {
+        synchronized(rawQueueLock) {
+            if (acceptingRawMeasurements) navQueue.addLast(row)
+        }
+    }
+
+    /** The GNSS chip's own position, recorded in every mode, also while Maps is given the app's position. */
+    fun appendReceiverFix(fix: ReceiverFix) {
+        synchronized(rawQueueLock) {
+            if (acceptingRawMeasurements) receiverQueue.addLast(fix)
+        }
+    }
+
+    private fun drainReceiverQueue(): List<ReceiverFix> = synchronized(rawQueueLock) {
+        receiverQueue.toList().also { receiverQueue.clear() }
+    }
+
+    private fun writeReceiverRows(rows: List<ReceiverFix>) {
+        if (rows.isEmpty() || fileUri == null) return
+        try {
+            val writer = receiverOutput ?: run {
+                val uri = createCsv("gnss_receiver_$navSessionTime.csv")
+                receiverFileUri = uri
+                openWriter(uri).also { it.write(ReceiverFix.HEADER); it.newLine(); receiverOutput = it }
+            }
+            rows.forEach { writer.write(it.toCsv()); writer.newLine() }
+            writer.flush()
+        } catch (error: Exception) {
+            task?.cancel(false)
+            closeAndPublish("Recording stopped: ${error.localizedMessage ?: "write error"}")
+        }
+    }
+
+    private fun drainNavQueue(): List<NavLogRow> = synchronized(rawQueueLock) {
+        navQueue.toList().also { navQueue.clear() }
+    }
+
+    /** The file is created with the first row, so recordings without navigation have no empty gnss_nav file. */
+    private fun writeNavRows(rows: List<NavLogRow>) {
+        if (rows.isEmpty() || fileUri == null) return
+        try {
+            val writer = navOutput ?: run {
+                val uri = createCsv("gnss_nav_$navSessionTime.csv")
+                navFileUri = uri
+                openWriter(uri).also { it.write(NavLogRow.HEADER); it.newLine(); navOutput = it }
+            }
+            rows.forEach { writer.write(it.toCsv()); writer.newLine() }
+            writer.flush()
+        } catch (error: Exception) {
+            task?.cancel(false)
+            closeAndPublish("Recording stopped: ${error.localizedMessage ?: "write error"}")
+        }
     }
 
     private fun drainMotionQueue(): List<MotionSample> = synchronized(rawQueueLock) {
@@ -252,19 +323,27 @@ class CsvLogger(context: Context) {
             acceptingRawMeasurements = false
             rawQueue.clear()
             motionQueue.clear()
+            navQueue.clear()
+            receiverQueue.clear()
         }
         task?.cancel(false)
         task = null
         runCatching { snapshotOutput?.flush() }
         runCatching { measurementOutput?.flush() }
         runCatching { motionOutput?.flush() }
+        runCatching { navOutput?.flush() }
+        runCatching { receiverOutput?.flush() }
         runCatching { snapshotOutput?.close() }
         runCatching { measurementOutput?.close() }
         runCatching { motionOutput?.close() }
+        runCatching { navOutput?.close() }
+        runCatching { receiverOutput?.close() }
         snapshotOutput = null
         measurementOutput = null
         motionOutput = null
-        listOfNotNull(fileUri, measurementFileUri, motionFileUri).forEach { uri ->
+        navOutput = null
+        receiverOutput = null
+        listOfNotNull(fileUri, measurementFileUri, motionFileUri, navFileUri, receiverFileUri).forEach { uri ->
             if (deleteFiles) {
                 runCatching { appContext.contentResolver.delete(uri, null, null) }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -278,6 +357,8 @@ class CsvLogger(context: Context) {
         fileUri = null
         measurementFileUri = null
         motionFileUri = null
+        navFileUri = null
+        receiverFileUri = null
         val savedName = currentFileName
         currentFileName = null
         _state.value = RecordingState(

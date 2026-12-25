@@ -53,6 +53,7 @@ class GnssIntegrityDetector(
         val position = validPosition(input)
 
         collectGeographicEvidence(input, position, newEvidence)
+        if (position != null) collectReferenceEvidence(input, position, newEvidence)
         if (lastInputTimestampMillis == null || input.timestampMillis >= lastInputTimestampMillis!!) {
             collectFeatureEvidence(previousInput, input, newEvidence)
         }
@@ -94,7 +95,17 @@ class GnssIntegrityDetector(
         )
     }
 
+    /** Checks against things a spoofer does not control: the phone's clock and where the phone was before. */
+    private fun collectReferenceEvidence(input: DetectorInput, position: PositionSample, evidence: MutableSet<EvidenceType>) {
+        val gnssTime = input.gnssTimeMillis
+        if (gnssTime != null && abs(gnssTime - position.timestampMillis) > config.maximumGnssTimeDifferenceMillis) {
+            evidence += EvidenceType.GNSS_TIME_MISMATCH
+        }
+        if (input.reachableFromTrustedPlace == false) evidence += EvidenceType.UNREACHABLE_PLACE
+    }
+
     private fun validPosition(input: DetectorInput): PositionSample? {
+        if (input.fixTimeMillis != null && input.timestampMillis - input.fixTimeMillis > config.maximumFixAgeMillis) return null
         val lat = input.latitude ?: return null
         val lon = input.longitude ?: return null
         if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
@@ -369,7 +380,9 @@ class GnssIntegrityDetector(
         // remains supporting evidence and cannot declare spoof suspicion.
         return hasPersistentFamilyEvent(EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED) ||
             hasPersistentFamilyEvent(EvidenceType.POSITION_JUMP) ||
-            hasPersistentFamilyEvent(EvidenceType.IMPOSSIBLE_DERIVED_SPEED)
+            hasPersistentFamilyEvent(EvidenceType.IMPOSSIBLE_DERIVED_SPEED) ||
+            hasPersistentFamilyEvent(EvidenceType.GNSS_TIME_MISMATCH) ||
+            hasPersistentFamilyEvent(EvidenceType.UNREACHABLE_PLACE)
     }
 
     private fun calculateIntegrityScore(now: Long): Double {
@@ -440,7 +453,9 @@ class GnssIntegrityDetector(
             EvidenceType.POSITION_JUMP,
             EvidenceType.IMPOSSIBLE_DERIVED_SPEED,
             EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED,
-            EvidenceType.REPORTED_VS_DERIVED_SPEED_INCONSISTENCY
+            EvidenceType.REPORTED_VS_DERIVED_SPEED_INCONSISTENCY,
+            EvidenceType.GNSS_TIME_MISMATCH,
+            EvidenceType.UNREACHABLE_PLACE
         )
     }
 }

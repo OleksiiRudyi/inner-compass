@@ -14,12 +14,14 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * The floating "I'm here" bubble and the mini-map panel it opens, drawn over other apps
+ * The floating "I'm here" bubble and the full-screen map it opens, drawn over other apps
  * (Google Maps keeps navigating underneath). Plain Views, all calls on the main thread.
  */
 class NavOverlay(
@@ -27,9 +29,18 @@ class NavOverlay(
     private val callbacks: Callbacks
 ) {
     interface Callbacks {
-        /** Where the panel's map should start: latitude, longitude, bearing up. */
-        fun initialView(): Triple<Double, Double, Double>
-        fun onImHere(latitude: Double, longitude: Double, headingDegrees: Double): String?
+        /** Called when the map opens: where it should start. */
+        fun pickerStart(): PickerStart
+        /** Returns null on success, or a message for the user. */
+        fun onImHere(latitude: Double, longitude: Double, headingDegrees: Double, headingSetByUser: Boolean): String?
+        fun onPickerClosed()
+        /** false = test mode: the app calculates its position but Maps keeps the real GPS. */
+        fun sendToMaps(): Boolean
+        fun mockWholePhone(): Boolean
+        fun onMockWholePhone(on: Boolean): String?
+        fun snapToRoads(): Boolean
+        fun onSnapToRoads(on: Boolean)
+        fun onSendToMaps(on: Boolean): String?
         fun onManualSpeedKph(kph: Int)
         fun manualSpeedKph(): Int
         fun onTurnOff()
@@ -43,6 +54,7 @@ class NavOverlay(
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panel: View? = null
     private var map: MiniMapView? = null
+    private var menu: View? = null
     private var panelStatus: TextView? = null
     private var carStatusView: TextView? = null
     private var carStatus = ""
@@ -101,12 +113,16 @@ class NavOverlay(
         bubbleParams = params
     }
 
-    /** Short status in the bubble, e.g. current DR speed. */
-    fun setBubbleText(text: String, anchored: Boolean) {
+    /** Short status in the bubble, e.g. current DR speed. Orange when the direction needs checking. */
+    fun setBubbleText(text: String, anchored: Boolean, checkDirection: Boolean = false) {
         bubble?.let {
             it.text = text
             (it.background as? GradientDrawable)?.setColor(
-                if (anchored) Color.argb(230, 46, 125, 50) else Color.argb(230, 21, 101, 192)
+                when {
+                    checkDirection -> Color.argb(230, 239, 108, 0)
+                    anchored -> Color.argb(230, 46, 125, 50)
+                    else -> Color.argb(230, 21, 101, 192)
+                }
             )
         }
     }
@@ -118,33 +134,100 @@ class NavOverlay(
         carStatusView?.text = text
     }
 
-    fun togglePanel() = if (panel == null) showPanel() else hidePanel()
+    fun togglePanel() = if (panel == null) showPanel() else closePicker()
 
+    /**
+     * Full-screen map with a few buttons on top. Every button is pinned to an edge or corner, so the same
+     * layout works in portrait and landscape, and turning the phone keeps the chosen spot.
+     */
     private fun showPanel() {
-        val metrics = context.resources.displayMetrics
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(10), px(10), px(10), px(10))
-            background = GradientDrawable().apply {
-                cornerRadius = 16f * dp
-                setColor(Color.WHITE)
-            }
-            elevation = 12f * dp
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.WHITE) }
+        val mapView = MiniMapView(context).also { m ->
+            val start = callbacks.pickerStart()
+            m.setCenter(start.latitude, start.longitude, start.headingDegrees)
         }
-        root.addView(TextView(context).apply {
-            text = "Drag the map so the cross is on your real spot. Twist with two fingers so your direction of travel points up."
+        root.addView(mapView, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        fun place(view: View, w: Int, h: Int, gravity: Int, x: Int = 12, y: Int = 12) =
+            root.addView(view, FrameLayout.LayoutParams(w, h, gravity).apply { setMargins(px(x), px(y), px(x), px(y)) })
+
+        place(mapButton("☰  Menu") { toggleMenu() }, px(104), px(52), Gravity.TOP or Gravity.START)
+        // Turn the map until the street runs along the dashed line.
+        val turn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(mapButton("⟲") { mapView.turnBy(TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)))
+            addView(mapButton("⟳") { mapView.turnBy(-TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)).apply { topMargin = px(8) })
+        }
+        place(turn, WRAP, WRAP, Gravity.CENTER_VERTICAL or Gravity.START)
+        val zoom = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(mapButton("+") { mapView.zoomBy(1.0) }, LinearLayout.LayoutParams(px(56), px(56)))
+            addView(mapButton("−") { mapView.zoomBy(-1.0) }, LinearLayout.LayoutParams(px(56), px(56)).apply { topMargin = px(8) })
+        }
+        place(zoom, WRAP, WRAP, Gravity.CENTER_VERTICAL or Gravity.END)
+        place(mapButton("Close") { closePicker() }, px(104), px(60), Gravity.BOTTOM or Gravity.START, y = 22)
+        place(Button(context).apply {
+            text = "I'm here"
+            textSize = 18f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply { cornerRadius = 14f * dp; setColor(Color.rgb(46, 125, 50)) }
+            setOnClickListener {
+                val error = callbacks.onImHere(
+                    mapView.centerLatitude, mapView.centerLongitude, mapView.bearingUp, mapView.headingSetByUser
+                )
+                if (error == null) hidePanel() else showError(error)
+            }
+        }, px(184), px(60), Gravity.BOTTOM or Gravity.END, y = 22)
+
+        val status = TextView(context).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(183, 28, 28))
+            setBackgroundColor(Color.WHITE)
+            setPadding(px(10), px(10), px(10), px(10))
+            visibility = View.GONE
+        }
+        place(status, WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, y = 92)
+
+        // Scrolls when it does not fit, which is the case in landscape.
+        val menuView = ScrollView(context).apply { addView(buildMenu()); visibility = View.GONE }
+        root.addView(menuView, FrameLayout.LayoutParams(px(320), WRAP, Gravity.TOP or Gravity.START).apply {
+            setMargins(px(12), px(70), px(12), px(12))
+        })
+
+        // MATCH_PARENT without NO_LIMITS: Android keeps the window inside the system bars and re-lays it out on rotation.
+        val params = overlayParams(MATCH, MATCH).apply { flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE }
+        windowManager.addView(root, params)
+        panel = root
+        map = mapView
+        menu = menuView
+        panelStatus = status
+    }
+
+    private fun toggleMenu() {
+        menu?.let { it.visibility = if (it.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    }
+
+    private fun buildMenu(): LinearLayout {
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(12), px(12), px(12), px(12))
+            background = GradientDrawable().apply { cornerRadius = 14f * dp; setColor(Color.WHITE) }
+            elevation = 10f * dp
+        }
+        box.addView(TextView(context).apply {
+            text = "Drag the map so the cross is on your spot. Turn it so your street runs along the dashed line, away from you."
             textSize = 13f
             setTextColor(Color.DKGRAY)
         })
-        val mapView = MiniMapView(context).also { m ->
-            val (lat, lon, bearing) = callbacks.initialView()
-            m.setCenter(lat, lon, bearing)
+        carStatusView = TextView(context).apply {
+            text = carStatus; textSize = 12f; setTextColor(Color.DKGRAY); setPadding(0, px(8), 0, 0)
+        }.also { box.addView(it) }
+        val speedRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(8), 0, 0)
         }
-        root.addView(mapView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-            topMargin = px(6); bottomMargin = px(6)
-        })
-
-        val speedRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         speedRow.addView(TextView(context).apply { text = "km/h"; textSize = 12f; setTextColor(Color.DKGRAY) })
         speedButtons.clear()
         for (kph in SPEED_PRESETS) {
@@ -155,43 +238,60 @@ class NavOverlay(
             speedButtons[kph] = b
             speedRow.addView(b, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginStart = px(4) })
         }
-        root.addView(speedRow)
+        box.addView(speedRow)
         refreshSpeedButtons()
-        carStatusView = TextView(context).apply {
-            text = carStatus; textSize = 12f; setTextColor(Color.DKGRAY)
-        }.also { root.addView(it) }
-
-        val status = TextView(context).apply { textSize = 12f; setTextColor(Color.rgb(183, 28, 28)); visibility = View.GONE }
-        root.addView(status)
-
-        val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(smallButton("Close") { hidePanel() }, LinearLayout.LayoutParams(0, px(52), 1f))
-        actions.addView(smallButton("Turn off") { callbacks.onTurnOff() }, LinearLayout.LayoutParams(0, px(52), 1f).apply { marginStart = px(6) })
-        actions.addView(Button(context).apply {
-            text = "I'm here"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply { cornerRadius = 10f * dp; setColor(Color.rgb(46, 125, 50)) }
-            setOnClickListener {
-                val error = callbacks.onImHere(mapView.centerLatitude, mapView.centerLongitude, mapView.bearingUp)
-                if (error == null) hidePanel() else showError(error)
-            }
-        }, LinearLayout.LayoutParams(0, px(52), 1.6f).apply { marginStart = px(6) })
-        root.addView(actions)
-
-        val params = overlayParams(metrics.widthPixels - px(24), (metrics.heightPixels * 0.62).toInt()).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = px(24)
+        fun mapsLabel() = if (callbacks.sendToMaps()) "Maps shows: app position" else "Maps shows: real GPS (test mode)"
+        val mapsButton = smallButton(mapsLabel()) {}
+        mapsButton.setOnClickListener {
+            callbacks.onSendToMaps(!callbacks.sendToMaps())?.let { showError(it) }
+            mapsButton.text = mapsLabel()
         }
-        windowManager.addView(root, params)
-        panel = root
-        map = mapView
-        panelStatus = status
+        box.addView(mapsButton, LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) })
+        fun scopeLabel() = if (callbacks.mockWholePhone()) "Position for: all apps (no real GPS)" else "Position for: Google Maps"
+        val scopeButton = smallButton(scopeLabel()) {}
+        scopeButton.setOnClickListener {
+            callbacks.onMockWholePhone(!callbacks.mockWholePhone())?.let { showError(it) }
+            scopeButton.text = scopeLabel()
+        }
+        box.addView(scopeButton, LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) })
+        fun roadsLabel() = if (callbacks.snapToRoads()) "Keep on roads: on" else "Keep on roads: off"
+        val roadsButton = smallButton(roadsLabel()) {}
+        roadsButton.setOnClickListener {
+            callbacks.onSnapToRoads(!callbacks.snapToRoads())
+            roadsButton.text = roadsLabel()
+        }
+        box.addView(roadsButton, LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) })
+        box.addView(
+            smallButton("Turn off \"I'm here\"") { callbacks.onTurnOff() },
+            LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) }
+        )
+        return box
+    }
+
+    /** Keeps the open map under the moving car. */
+    fun moveMapWithCar(meters: Double, turnDegrees: Double) {
+        map?.moveWithCar(meters, turnDegrees)
+    }
+
+    private fun closePicker() {
+        hidePanel()
+        callbacks.onPickerClosed()
+    }
+
+    /** After a rotation the bubble could be left outside the screen. */
+    fun onScreenChanged() {
+        val view = bubble ?: return
+        val params = bubbleParams ?: return
+        val metrics = context.resources.displayMetrics
+        params.x = params.x.coerceIn(0, (metrics.widthPixels - params.width).coerceAtLeast(0))
+        params.y = params.y.coerceIn(0, (metrics.heightPixels - params.height).coerceAtLeast(0))
+        windowManager.updateViewLayout(view, params)
     }
 
     private fun showError(message: String) {
         val status = panelStatus ?: return
         status.text = message + "  (tap here to open Developer options)"
+        menu?.visibility = View.GONE
         status.visibility = View.VISIBLE
         status.setOnClickListener {
             runCatching {
@@ -212,6 +312,16 @@ class NavOverlay(
         }
     }
 
+    private fun mapButton(label: String, onClick: () -> Unit) = smallButton(label, onClick).apply {
+        textSize = if (label.length == 1) 24f else 15f
+        background = GradientDrawable().apply {
+            cornerRadius = 14f * dp
+            setColor(Color.argb(235, 255, 255, 255))
+            setStroke(px(1), Color.LTGRAY)
+        }
+        elevation = 4f * dp
+    }
+
     private fun smallButton(label: String, onClick: () -> Unit) = Button(context).apply {
         text = label
         textSize = 14f
@@ -229,6 +339,7 @@ class NavOverlay(
         map?.release()
         panel = null
         map = null
+        menu = null
         panelStatus = null
         carStatusView = null
     }
@@ -240,6 +351,9 @@ class NavOverlay(
     }
 
     companion object {
+        private const val MATCH = FrameLayout.LayoutParams.MATCH_PARENT
+        private const val WRAP = FrameLayout.LayoutParams.WRAP_CONTENT
+        private const val TURN_STEP_DEG = 5.0
         val SPEED_PRESETS = listOf(0, 20, 40, 60, 80, 100)
     }
 }

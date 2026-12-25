@@ -47,14 +47,18 @@ class DeadReckoningEngine {
         val stoppedSeconds: Double
     )
 
+    /** Distance driven (signed, metres) and heading so far. Counted with or without an anchor. */
+    data class Motion(val odometerMeters: Double, val headingDegrees: Double)
+
     private val lock = Any()
     private var anchored = false
+    private var odometer = 0.0
     private var lat = 0.0
     private var lon = 0.0
     private var heading = 0.0 // rad, clockwise from north
     private var speed = 0.0
     private var anchorNanos = 0L
-    private var positionNanos = 0L
+    private var positionNanos = NEVER
     private var distanceSinceAnchor = 0.0
     private var stoppedSinceNanos: Long? = null
 
@@ -72,6 +76,13 @@ class DeadReckoningEngine {
         anchorNanos = nowNanos
         positionNanos = nowNanos
         distanceSinceAnchor = 0.0
+    }
+
+    /** Moves the car to a better known place without starting a new trip from there. */
+    fun correct(latitude: Double, longitude: Double, headingDegrees: Double) = synchronized(lock) {
+        lat = latitude
+        lon = longitude
+        heading = wrap(Math.toRadians(headingDegrees))
     }
 
     fun clearAnchor() = synchronized(lock) { anchored = false }
@@ -105,6 +116,12 @@ class DeadReckoningEngine {
     /** Moves the position forward to [nowNanos] at the current speed and heading. */
     fun advance(nowNanos: Long) = synchronized(lock) { advanceLocked(nowNanos) }
 
+    /** For the map picker, which keeps moving with the car while the user is choosing a spot. */
+    fun motion(nowNanos: Long): Motion = synchronized(lock) {
+        advanceLocked(nowNanos)
+        Motion(odometer, Math.toDegrees(heading))
+    }
+
     /** Seconds the car has been stopped according to the active speed source, 0 if moving. */
     fun stoppedSeconds(nowNanos: Long): Double = synchronized(lock) {
         stoppedSinceNanos?.let { (nowNanos - it) / 1e9 } ?: 0.0
@@ -133,10 +150,7 @@ class DeadReckoningEngine {
     }
 
     private fun advanceLocked(nowNanos: Long) {
-        if (!anchored) {
-            positionNanos = nowNanos
-            return
-        }
+        if (positionNanos == NEVER) positionNanos = nowNanos
         val dt = (nowNanos - positionNanos) / 1e9
         if (dt <= 0.0) return
         positionNanos = nowNanos
@@ -144,6 +158,8 @@ class DeadReckoningEngine {
         val v = if (nowNanos - speedSourceNanos < SOURCE_TIMEOUT_NANOS) speed else 0.0
         val d = v * dt
         if (d == 0.0) return
+        odometer += d
+        if (!anchored) return
         val north = d * cos(heading)
         val east = d * sin(heading)
         lat += Math.toDegrees(north / EARTH_RADIUS_M)
@@ -164,5 +180,6 @@ class DeadReckoningEngine {
         private const val MAX_SPEED_MPS = 70.0
         private const val MAX_REVERSE_MPS = 10.0
         private const val MAX_HEADING_GAP_S = 0.5
+        private const val NEVER = Long.MIN_VALUE
     }
 }

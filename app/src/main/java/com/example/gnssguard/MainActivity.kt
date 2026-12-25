@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val snapshot by controller.gnssMonitor.snapshot.collectAsState()
+            val receiverFix by controller.gnssMonitor.receiverFix.collectAsState()
             val rawMeasurements by controller.gnssMonitor.rawMeasurements.collectAsState()
             val location by controller.locationRepository.location.collectAsState()
             val recording by controller.csvLogger.state.collectAsState()
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
                         location = location,
                         snapshot = snapshot,
                         rawMeasurements = rawMeasurements,
+                        receiverFix = receiverFix,
                         recording = recording,
                         carStatus = when {
                             canRecording.recording && carState is com.example.gnssguard.nav.can.GsUsbCanReader.State.Running ->
@@ -187,6 +189,7 @@ private fun GnssScreen(
     location: android.location.Location?,
     snapshot: GnssSnapshot,
     rawMeasurements: List<RawGnssMeasurement>,
+    receiverFix: com.example.gnssguard.nav.ReceiverFix?,
     recording: CsvLogger.RecordingState,
     carStatus: String,
     monitoringStarted: Boolean,
@@ -255,6 +258,16 @@ private fun GnssScreen(
 
         if (!monitoringStarted) {
             Text("Monitoring is off")
+        } else {
+            // Stays real while "I'm here" replaces the phone's location, so it shows that real GPS is being recorded.
+            val age = receiverFix?.let { (nowElapsedMillis - it.elapsedRealtimeNanos / 1_000_000L).coerceAtLeast(0) / 1000 }
+            Text(
+                if (receiverFix == null || age == null) "Real GPS (receiver): no position yet"
+                else "Real GPS (receiver): %.5f, %.5f • %s".format(
+                    Locale.US, receiverFix.latitude, receiverFix.longitude, ageText(age)
+                ),
+                color = if (age == null || age > 5) MaterialTheme.colorScheme.error else Color.Unspecified
+            )
         }
         if (location != null) {
             val ageSeconds = (nowElapsedMillis - location.elapsedRealtimeNanos / 1_000_000L) / 1000

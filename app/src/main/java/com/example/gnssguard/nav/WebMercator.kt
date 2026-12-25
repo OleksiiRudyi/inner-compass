@@ -23,6 +23,14 @@ object WebMercator {
 
     fun lat(y: Double): Double = Math.toDegrees(atan(sinh(PI * (1.0 - 2.0 * y))))
 
+    /** The point [meters] from the given one along [bearingDegrees] (small distances). */
+    fun offset(lat: Double, lon: Double, meters: Double, bearingDegrees: Double): Pair<Double, Double> {
+        val b = Math.toRadians(bearingDegrees)
+        val r = DeadReckoningEngine.EARTH_RADIUS_M
+        return (lat + Math.toDegrees(meters * cos(b) / r)) to
+            (lon + Math.toDegrees(meters * sin(b) / (r * cos(Math.toRadians(lat)))))
+    }
+
     /**
      * Rotates a screen vector (x right, y down) by [degrees] clockwise. Used to turn a finger drag
      * into a map drag when the map is drawn rotated so that bearing [degrees] points up.

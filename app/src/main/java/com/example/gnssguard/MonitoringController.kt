@@ -24,7 +24,11 @@ class MonitoringController private constructor(context: Context) {
     val csvLogger = CsvLogger(context)
     /** Car CAN frames, recorded alongside the CSVs whenever the CANable is plugged in. */
     val canRecorder = com.example.gnssguard.nav.can.CanRecorder(context)
-    val gnssMonitor = GnssMonitor(context, onRawMeasurements = ::onRawMeasurements)
+    val gnssMonitor = GnssMonitor(
+        context,
+        onRawMeasurements = ::onRawMeasurements,
+        onReceiverFix = csvLogger::appendReceiverFix
+    )
     val locationRepository = LocationRepository(context, onLocation = csvLogger::appendLocationFix)
     private val motionSensorMonitor = MotionSensorMonitor(context, onSample = csvLogger::appendMotionSample)
 
@@ -37,6 +41,12 @@ class MonitoringController private constructor(context: Context) {
     private val detectorExecutor = Executors.newSingleThreadScheduledExecutor()
     private var detectorTask: ScheduledFuture<*>? = null
     private var detector = GnssIntegrityDetector()
+    private val prefs = context.getSharedPreferences("trusted_place", Context.MODE_PRIVATE)
+    @Volatile
+    private var trustedPlace: TrustedPlace? = prefs.takeIf { it.contains("time") }?.let {
+        TrustedPlace(it.getFloat("lat", 0f).toDouble(), it.getFloat("lon", 0f).toDouble(), it.getLong("time", 0L))
+    }
+    private var normalEpochs = 0
     private val rawLock = Any()
     private val rawSinceLastEpoch = mutableListOf<RawGnssMeasurement>()
 
@@ -89,6 +99,13 @@ class MonitoringController private constructor(context: Context) {
         canRecorder.stop()
     }
 
+    /** Remembers where the phone surely is, so that a spoofed fix on another continent is recognised at once. */
+    fun setTrustedPlace(latitude: Double, longitude: Double) {
+        val place = TrustedPlace(latitude, longitude, System.currentTimeMillis())
+        trustedPlace = place
+        prefs.edit().putFloat("lat", latitude.toFloat()).putFloat("lon", longitude.toFloat()).putLong("time", place.timeMillis).apply()
+    }
+
     private fun runDetectorEpoch() {
         try {
             val raw = synchronized(rawLock) { rawSinceLastEpoch.toList().also { rawSinceLastEpoch.clear() } }
@@ -107,6 +124,8 @@ class MonitoringController private constructor(context: Context) {
                 accuracyMeters = location?.takeIf { it.hasAccuracy() }?.accuracy,
                 reportedSpeedMps = location?.takeIf { it.hasSpeed() }?.speed,
                 fixTimeMillis = fixTimeMillis,
+                gnssTimeMillis = location?.time?.takeIf { it > 0L },
+                reachableFromTrustedPlace = location?.let { trustedPlace?.canReach(it.latitude, it.longitude, nowMillis) },
                 satellitesVisible = snapshot.satellites.size,
                 satellitesUsedInFix = snapshot.satellites.count { it.usedInFix },
                 rawMeasurementCount = snapshot.measurementCount,
@@ -114,7 +133,11 @@ class MonitoringController private constructor(context: Context) {
                 averageAgcDb = snapshot.averageAgc,
                 rawFeatures = raw.takeIf { it.isNotEmpty() }?.let(::rawFeaturesOf)
             )
-            if (_monitoring.value) _detectorState.value = detector.update(input)
+            val state = detector.update(input)
+            normalEpochs = if (state.integrity == IntegrityState.NORMAL && state.quality == GnssQualityState.OK) normalEpochs + 1 else 0
+            // Only after a minute without any doubt, then once a minute.
+            if (location != null && normalEpochs > 0 && normalEpochs % 60 == 0) setTrustedPlace(location.latitude, location.longitude)
+            if (_monitoring.value) _detectorState.value = state
         } catch (error: Exception) {
             // Never let a detector problem kill the scheduled task or the app.
             android.util.Log.w("GnssGuard", "detector epoch failed", error)

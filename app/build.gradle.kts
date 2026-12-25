@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.gnssguard"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.5.3"
+        versionCode = 15
+        versionName = "0.7.1"
     }
 
     buildTypes {
@@ -34,6 +34,8 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    // Mock mode of Google's location service: Maps follows the app while the phone's GPS stays real.
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 

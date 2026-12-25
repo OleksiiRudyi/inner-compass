@@ -31,6 +31,10 @@ enum class EvidenceType {
     IMPOSSIBLE_DERIVED_SPEED,
     STATIONARY_POSITION_WITH_REPORTED_SPEED,
     REPORTED_VS_DERIVED_SPEED_INCONSISTENCY,
+    /** The time in the satellite signal is not the phone's (network) time. */
+    GNSS_TIME_MISMATCH,
+    /** Too far from the last trusted place for the time that has passed. */
+    UNREACHABLE_PLACE,
     RF_ANOMALY,
     AGC_TRANSITION,
     CN0_TRANSITION,
@@ -82,6 +86,10 @@ data class DetectorInput(
     val reportedSpeedMps: Float? = null,
     /** When the fix was computed, on the same clock as [timestampMillis] (now - fix age). Null falls back to [timestampMillis]. */
     val fixTimeMillis: Long? = null,
+    /** UTC the satellites gave for this fix (Location.time of the GPS provider). */
+    val gnssTimeMillis: Long? = null,
+    /** Result of [TrustedPlace.canReach]; null if no trusted place is known. */
+    val reachableFromTrustedPlace: Boolean? = null,
     val satellitesVisible: Int = 0,
     val satellitesUsedInFix: Int = 0,
     val rawMeasurementCount: Int = 0,
@@ -125,6 +133,10 @@ data class DetectorConfig(
      */
     val stationaryShortfallMeters: Double = 2.0,
     val stationaryShortfallRelative: Double = 0.2,
+    /** Live spoofing in Kyiv on 2026-12-25 broadcast March 2028. Real GNSS and network time agree within seconds. */
+    val maximumGnssTimeDifferenceMillis: Long = 60_000L,
+    /** A fix older than this says nothing about the signal now. */
+    val maximumFixAgeMillis: Long = 5_000L,
     val stationaryReportedSpeedMps: Double = 5.0,
     val speedMismatchAbsoluteMps: Double = 15.0,
     val speedMismatchRelative: Double = 0.75,
@@ -179,6 +191,8 @@ data class DetectorConfig(
                     EvidenceType.IMPOSSIBLE_DERIVED_SPEED,
                     EvidenceType.STATIONARY_POSITION_WITH_REPORTED_SPEED,
                     EvidenceType.REPORTED_VS_DERIVED_SPEED_INCONSISTENCY -> 0.35
+                    EvidenceType.GNSS_TIME_MISMATCH,
+                    EvidenceType.UNREACHABLE_PLACE -> 0.5
                     EvidenceType.RF_ANOMALY,
                     EvidenceType.AGC_TRANSITION,
                     EvidenceType.CN0_TRANSITION -> 0.15

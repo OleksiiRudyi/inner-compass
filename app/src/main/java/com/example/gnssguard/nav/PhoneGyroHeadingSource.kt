@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 
 /**
  * Phone gyroscope projected on the "up" axis from the gravity sensor, so the phone can sit in any
- * mount orientation (it must not move in the mount while driving).
+ * mount orientation. Being picked up or turned in the hand is handled in [HeadingFusion].
  *
  * Sign: heading rate (clockwise) = -(gyro . up), as confirmed by dr_replay calibration on real drives.
  * Bias removal and fusion with the car's yaw sensor happen in [HeadingFusion].
@@ -31,7 +31,10 @@ class PhoneGyroHeadingSource(
                 Sensor.TYPE_GRAVITY -> {
                     val v = event.values
                     val n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-                    if (n > 1f) up = floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
+                    if (n > 1f) {
+                        up = floatArrayOf(v[0] / n, v[1] / n, v[2] / n)
+                        fusion.onPhoneUp((v[0] / n).toDouble(), (v[1] / n).toDouble(), (v[2] / n).toDouble(), event.timestamp)
+                    }
                 }
                 Sensor.TYPE_GYROSCOPE -> {
                     val u = up ?: return

@@ -4,9 +4,14 @@ import android.content.Context
 import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.LocationManager
+import android.location.OnNmeaMessageListener
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
+import com.example.gnssguard.nav.NmeaFixParser
+import com.example.gnssguard.nav.ReceiverFix
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,7 +19,8 @@ import kotlinx.coroutines.flow.asStateFlow
 class GnssMonitor(
     context: Context,
     private val onRawMeasurements: (List<RawGnssMeasurement>) -> Unit = {},
-    private val shouldCollectRawMeasurements: () -> Boolean = { true }
+    private val shouldCollectRawMeasurements: () -> Boolean = { true },
+    private val onReceiverFix: (ReceiverFix) -> Unit = {}
 ) {
 
     private val locationManager =
@@ -24,6 +30,17 @@ class GnssMonitor(
     val snapshot: StateFlow<GnssSnapshot> = _snapshot.asStateFlow()
     private val _rawMeasurements = MutableStateFlow<List<RawGnssMeasurement>>(emptyList())
     val rawMeasurements: StateFlow<List<RawGnssMeasurement>> = _rawMeasurements.asStateFlow()
+
+    private val _receiverFix = MutableStateFlow<ReceiverFix?>(null)
+    /** The GNSS chip's own position; expected to stay real while the app's mock location is on. */
+    val receiverFix: StateFlow<ReceiverFix?> = _receiverFix.asStateFlow()
+    private var nmeaParser = NmeaFixParser()
+    private val nmeaListener = OnNmeaMessageListener { message, _ ->
+        nmeaParser.add(message, System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos())?.let {
+            _receiverFix.value = it
+            onReceiverFix(it)
+        }
+    }
 
     private val statusCallback = object : GnssStatus.Callback() {
 
@@ -190,6 +207,8 @@ class GnssMonitor(
         locationManager.registerGnssStatusCallback(
             statusCallback
         )
+        nmeaParser = NmeaFixParser()
+        locationManager.addNmeaListener(nmeaListener, Handler(Looper.getMainLooper()))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
 
@@ -203,6 +222,8 @@ class GnssMonitor(
         // Clear everything so the UI never shows values from a previous session as if current.
         _snapshot.value = GnssSnapshot()
         _rawMeasurements.value = emptyList()
+        runCatching { locationManager.removeNmeaListener(nmeaListener) }
+        _receiverFix.value = null
 
         runCatching {
             locationManager.unregisterGnssStatusCallback(

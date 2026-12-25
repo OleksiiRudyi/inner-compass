@@ -5,18 +5,19 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.atan2
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 
 /**
  * Small OSM map with a fixed crosshair in the centre.
- * One finger drags the map; two fingers zoom and twist it. The bearing that points up the screen
+ * One finger drags the map; two fingers zoom and twist it. Between touches the map keeps moving with
+ * the car ([moveWithCar]), so the cross always shows the spot "I'm here" would set. The bearing that points up the screen
  * ([bearingUp]) is taken as the direction of travel when the user taps "I'm here".
  */
 class MiniMapView(context: Context) : View(context) {
@@ -25,7 +26,9 @@ class MiniMapView(context: Context) : View(context) {
 
     private var mx = WebMercator.x(30.5234)
     private var my = WebMercator.y(50.4501)
-    private var zoom = 16.0
+    private var zoom = 18.0
+    private val standInSource = Rect()
+    private val standInTarget = RectF()
 
     /** Bearing (degrees clockwise from north) that points up the screen. */
     var bearingUp = 0.0
@@ -42,6 +45,37 @@ class MiniMapView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** True once the user turned the map, by twisting it or with the rotate buttons. */
+    var headingSetByUser = false
+        private set
+    private var touching = false
+    private var pendingTurn = 0.0
+
+    /** The car drove [meters] (negative = backwards) and turned [turnDegrees] clockwise since the last call. */
+    fun moveWithCar(meters: Double, turnDegrees: Double) {
+        pendingTurn += turnDegrees
+        // Do not pull the map from under the finger. The spot is chosen when the finger lifts, so only the turn is kept.
+        if (touching) return
+        if (meters == 0.0 && kotlin.math.abs(pendingTurn) < 0.3) return
+        bearingUp = ((bearingUp + pendingTurn) % 360.0 + 360.0) % 360.0
+        pendingTurn = 0.0
+        val (lat, lon) = WebMercator.offset(centerLatitude, centerLongitude, meters, bearingUp)
+        mx = WebMercator.x(lon)
+        my = WebMercator.y(lat)
+        invalidate()
+    }
+
+    fun turnBy(degrees: Double) {
+        bearingUp = ((bearingUp + degrees) % 360.0 + 360.0) % 360.0
+        headingSetByUser = true
+        invalidate()
+    }
+
+    fun zoomBy(levels: Double) {
+        zoom = (zoom + levels).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        invalidate()
+    }
+
     fun release() = tiles.shutdown()
 
     private val dp = resources.displayMetrics.density
@@ -51,45 +85,60 @@ class MiniMapView(context: Context) : View(context) {
         color = Color.rgb(211, 47, 47); strokeWidth = 2.5f * dp; style = Paint.Style.STROKE
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 21, 101, 192) }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(150, 21, 101, 192); strokeWidth = 3f * dp
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f * dp, 7f * dp), 0f)
+    }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; textSize = 12f * dp; textAlign = Paint.Align.CENTER; isFakeBoldText = true
     }
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 255, 255) }
     private val creditPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = 9f * dp }
 
+    /** Until a tile loads, shows the same place from another zoom level, so the map does not go blank while zooming. */
+    private fun drawStandIn(canvas: Canvas, z: Int, tile: TileGrid.Tile, size: Float) {
+        val left = tile.left.toFloat()
+        val top = tile.top.toFloat()
+        for (levels in 1..MAX_STAND_IN_LEVELS) {
+            if (z - levels < 0) break
+            val parent = tiles.peek(z - levels, tile.x shr levels, tile.y shr levels) ?: continue
+            val part = TileGrid.partOfParent(tile.x, tile.y, levels, parent.width)
+            standInSource.set(part.left, part.top, part.left + part.size, part.top + part.size)
+            standInTarget.set(left - 0.5f, top - 0.5f, left + size + 0.5f, top + size + 0.5f)
+            canvas.drawBitmap(parent, standInSource, standInTarget, tilePaint)
+            return
+        }
+        val half = size / 2
+        for (dx in 0..1) for (dy in 0..1) {
+            val child = tiles.peek(z + 1, tile.x * 2 + dx, tile.y * 2 + dy) ?: continue
+            standInTarget.set(left + dx * half, top + dy * half, left + (dx + 1) * half, top + (dy + 1) * half)
+            canvas.drawBitmap(child, null, standInTarget, tilePaint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         canvas.drawRect(0f, 0f, w, h, emptyPaint)
 
-        val z = floor(zoom).toInt().coerceIn(MIN_ZOOM.toInt(), MAX_ZOOM.toInt())
-        val s = 2.0.pow(zoom - z)
-        val worldTiles = 1 shl z
-        val cx = mx * WebMercator.TILE_SIZE * worldTiles
-        val cy = my * WebMercator.TILE_SIZE * worldTiles
-        val radius = hypot(w, h) / 2.0 / s
-        val tileStep = WebMercator.TILE_SIZE
-
+        val grid = TileGrid(width, height, dp, zoom, mx, my, bearingUp)
         canvas.save()
         canvas.translate(w / 2f, h / 2f)
         canvas.rotate(-bearingUp.toFloat())
-        val x0 = floor((cx - radius) / tileStep).toInt()
-        val x1 = floor((cx + radius) / tileStep).toInt()
-        val y0 = floor((cy - radius) / tileStep).toInt()
-        val y1 = floor((cy + radius) / tileStep).toInt()
         val rect = RectF()
-        for (tx in x0..x1) for (ty in y0..y1) {
-            val bmp = tiles.get(z, tx, ty) ?: continue
-            val left = ((tx * tileStep - cx) * s).toFloat()
-            val top = ((ty * tileStep - cy) * s).toFloat()
-            val size = (tileStep * s).toFloat()
+        val size = grid.tileSize.toFloat()
+        for (tile in grid.tiles) {
+            val bmp = tiles.get(grid.tileZoom, tile.x, tile.y)
+            val left = tile.left.toFloat()
+            val top = tile.top.toFloat()
             // Half a pixel of overlap hides seams between scaled tiles.
             rect.set(left - 0.5f, top - 0.5f, left + size + 0.5f, top + size + 0.5f)
-            canvas.drawBitmap(bmp, null, rect, tilePaint)
+            if (bmp != null) canvas.drawBitmap(bmp, null, rect, tilePaint) else drawStandIn(canvas, grid.tileZoom, tile, size)
         }
         canvas.restore()
 
-        // Direction of travel: always up the screen.
+        // Direction of travel: always up the screen. The long line is for lining the map up with the street.
+        canvas.drawLine(w / 2f, 0f, w / 2f, h / 2f - 46f * dp, linePaint)
         val mid = Path().apply {
             moveTo(w / 2f, h / 2f - 46f * dp)
             lineTo(w / 2f - 11f * dp, h / 2f - 24f * dp)
@@ -125,12 +174,15 @@ class MiniMapView(context: Context) : View(context) {
     private var lastSpan = 0.0
     private var lastAngle = 0.0
     private var twoFinger = false
+    private var twisted = 0.0
+    private var twisting = false
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 twoFinger = false
+                touching = true
                 lastX = event.x; lastY = event.y
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
@@ -141,6 +193,7 @@ class MiniMapView(context: Context) : View(context) {
                 if (twoFinger) baselineTwo(event, ids[0], ids[1])
                 else if (ids.isNotEmpty()) { lastX = event.getX(ids[0]); lastY = event.getY(ids[0]) }
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touching = false
             MotionEvent.ACTION_MOVE -> {
                 if (twoFinger && event.pointerCount >= 2) {
                     val (fx, fy, span, angle) = twoState(event, 0, 1)
@@ -151,7 +204,13 @@ class MiniMapView(context: Context) : View(context) {
                     var dA = angle - lastAngle
                     if (dA > 180) dA -= 360
                     if (dA < -180) dA += 360
-                    bearingUp = ((bearingUp - dA) % 360.0 + 360.0) % 360.0
+                    twisted += dA
+                    // Zooming always twists a little: ignore it until it is clearly meant.
+                    if (twisting || kotlin.math.abs(twisted) > MIN_TWIST_DEG) {
+                        twisting = true
+                        headingSetByUser = true
+                        bearingUp = ((bearingUp - dA) % 360.0 + 360.0) % 360.0
+                    }
                     lastX = fx; lastY = fy; lastSpan = span; lastAngle = angle
                 } else if (!twoFinger) {
                     pan(event.x - lastX, event.y - lastY)
@@ -185,10 +244,13 @@ class MiniMapView(context: Context) : View(context) {
     private fun baselineTwo(e: MotionEvent, a: Int, b: Int) {
         val t = twoState(e, a, b)
         lastX = t.fx; lastY = t.fy; lastSpan = t.span; lastAngle = t.angle
+        twisted = 0.0; twisting = false
     }
 
     companion object {
+        private const val MIN_TWIST_DEG = 4.0
+        private const val MAX_STAND_IN_LEVELS = 4
         private const val MIN_ZOOM = 3.0
-        private const val MAX_ZOOM = 19.0
+        private const val MAX_ZOOM = 20.0
     }
 }
