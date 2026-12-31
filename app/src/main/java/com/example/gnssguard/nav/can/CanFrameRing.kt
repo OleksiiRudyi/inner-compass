@@ -63,6 +63,8 @@ object CandumpFormat {
         var p = 100_000L
         while (p > 0) { sb.append(('0' + ((micros / p) % 10).toInt())); p /= 10 }
         sb.append(") can0 ")
+        // candump style: 3 digits for 11-bit IDs, 8 for 29-bit ones.
+        if (frameId > 0x7FF) for (k in 28 downTo 12 step 4) sb.append(HEX[(frameId ushr k) and 0xF])
         sb.append(HEX[(frameId shr 8) and 0xF]).append(HEX[(frameId shr 4) and 0xF]).append(HEX[frameId and 0xF])
         sb.append('#')
         for (k in 0 until len) {

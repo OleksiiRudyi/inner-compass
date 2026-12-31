@@ -1,8 +1,8 @@
-# GNSS Resilience — Codex Instructions
+# Inner Compass — Codex Instructions
 
 ## Project context
 
-This repository contains **GNSS Resilience**, an Android/Kotlin project investigating navigation resilience during GNSS spoofing and jamming.
+This repository contains **Inner Compass**, an Android/Kotlin project investigating navigation resilience during GNSS spoofing and jamming.
 
 Read `PROJECT_CONTEXT.md` before making significant changes.
 
@@ -11,7 +11,7 @@ The primary test device is:
 - Samsung Galaxy S24
 - Android 16
 
-The current phase is **Phase 1: GNSS monitoring and data collection**.
+GNSS monitoring, recording, the live integrity detector and navigation without GPS (dead reckoning with car data, road matching, mock location) are implemented. `README.md` describes how they work.
 
 ---
 
@@ -25,7 +25,7 @@ The current phase is **Phase 1: GNSS monitoring and data collection**.
 - Do not upgrade AGP, Kotlin, Compose, or other dependencies unless explicitly requested or required by a concrete build problem.
 - Prefer official Android APIs.
 - When API behavior is uncertain, check the official Android documentation.
-- Keep Phase 1 focused on GNSS measurement and data collection.
+- When a button, screen or behavior changes, update `README.md` (Ukrainian), `README.en.md` (English, kept in step with it), `AI_CAR_SETUP.md` and `COMPATIBILITY.md` where they mention it.
 
 ---
 
@@ -108,11 +108,11 @@ without correctly accounting for their different clock domains.
 
 ## Logging architecture
 
-The next milestone is CSV logging at approximately 1 Hz.
+CSV logging at approximately 1 Hz is implemented in `CsvLogger.kt`; CAN frames are recorded by `nav/can/CanRecorder.kt`.
 
 Do not perform file I/O directly from high-frequency GNSS callbacks.
 
-Preferred architecture:
+Keep this architecture:
 
 ```text
 GNSS callback
@@ -136,9 +136,9 @@ Do not introduce simplistic hard-coded rules such as:
 - location jump > X = spoofing
 - AGC < X = spoofing
 
-The project should first collect real data and establish normal behavior.
+Changes to the detector should be checked against the recorded data (`tools/gnss-offline-replay`).
 
-Future detection should consider temporal behavior and multiple indicators.
+Detection should consider temporal behavior and multiple indicators.
 
 ---
 
@@ -146,15 +146,11 @@ Future detection should consider temporal behavior and multiple indicators.
 
 Do not implement the following unless explicitly requested:
 
-- mock location
-- Waze integration
-- Google Maps integration
-- dead reckoning
 - external GNSS reference station
 - DGNSS/RTK correction infrastructure
-- automatic spoofing decisions
+- anything that transmits on the car's CAN bus: the adapter stays listen-only
 
-Those belong to later phases.
+The first two belong to later phases.
 
 ---
 
@@ -166,16 +162,27 @@ Current package:
 com.example.gnssguard
 ```
 
-Do not rename the package/application ID merely because the project display name is **GNSS Resilience**.
+Do not rename the package/application ID merely because the project display name is **Inner Compass**.
 
 Current important source files:
 
 ```text
 app/src/main/java/com/example/gnssguard/
-├── GnssModels.kt
-├── GnssMonitor.kt
-├── LocationRepository.kt
-└── MainActivity.kt
+├── MainActivity.kt              main screen
+├── AppTheme.kt                  dark and light theme
+├── MonitoringController.kt      owner of monitoring, recording and the detector
+├── MonitoringService.kt         keeps them running in the background
+├── GnssMonitor.kt, LocationRepository.kt, GnssModels.kt
+├── GnssIntegrityDetector.kt     spoofing detector
+├── CsvLogger.kt
+└── nav/                         navigation without GPS
+    ├── NavAssistService.kt      ties it together
+    ├── NavOverlay.kt, MiniMapView.kt, MapHeading.kt   "I'm here" button and map
+    ├── DeadReckoningEngine.kt, HeadingFusion.kt
+    ├── RoadSnapper.kt, RoadMatcher.kt, RoadTiles.kt
+    ├── CarProfile.kt, CarCanDecoder.kt
+    ├── MockLocationPublisher.kt
+    └── can/                     CANable reader, listen-only
 ```
 
 Current Android configuration:

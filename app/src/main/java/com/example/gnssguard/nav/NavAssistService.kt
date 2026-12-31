@@ -9,11 +9,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -26,21 +30,26 @@ import com.example.gnssguard.nav.can.CarBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.FileNotFoundException
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Foreground service (type "location") for "I'm here" navigation:
  * floating bubble over other apps -> full-screen map -> anchor -> dead reckoning (phone gyro + car yaw
  * heading, car speed or manual speed) -> Android mock location for Google Maps / Waze.
  *
- * Car data: a CANable Pro on USB (listen-only) -> [HondaFCanDecoder] -> [HeadingFusion] / engine.
+ * Car data: a CANable Pro on USB (listen-only) -> [CarCanDecoder] with the chosen [CarProfile] ->
+ * [HeadingFusion] / engine.
  */
 class NavAssistService : Service(), NavOverlay.Callbacks {
 
     private val engine = DeadReckoningEngine()
-    private val fusion = HeadingFusion(engine)
-    private val snapper = RoadSnapper(engine)
-    private val decoder = HondaFCanDecoder(object : HondaFCanDecoder.Sink {
+    private lateinit var fusion: HeadingFusion
+    private val snapper = RoadSnapper(engine, ::loadRoads)
+    private val roadTiles = RoadTiles { name -> try { assets.open("roads/$name") } catch (e: FileNotFoundException) { null } }
+    private val roadLoader = Executors.newSingleThreadExecutor()
+    private val canSink = object : CarCanDecoder.Sink {
         override fun onCanSpeed(signedMps: Double, wheelsStopped: Boolean, timestampNanos: Long) {
             fusion.onWheelsStopped(wheelsStopped, timestampNanos)
             engine.onSpeed(MotionSource.CAN_SPEED, signedMps, timestampNanos)
@@ -48,8 +57,8 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         override fun onCanYaw(degPerSecCw: Double, timestampNanos: Long) {
             fusion.onCanYaw(degPerSecCw, timestampNanos)
         }
-    })
-    private val canListener = CarBus.FrameListener(decoder::onFrame)
+    }
+    private lateinit var canListener: CarBus.FrameListener
     private lateinit var gyro: PhoneGyroHeadingSource
     private lateinit var publisher: MockLocationPublisher
     private lateinit var overlay: NavOverlay
@@ -61,16 +70,30 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
     private var anchorNanos = 0L
     private var phoneMovedWithoutCar = false
     private var lastMotion: DeadReckoningEngine.Motion? = null
-    private var pickerSource: PickerStart.Source? = null
+    private var pickerStart: PickerStart? = null
+    /**
+     * The user tapped the green "I'm here". Before that the app silently counts the way from where the car was left, so
+     * that the map opens near the car, but Maps does not get this position.
+     */
+    private var confirmed = false
+    private val reminder = ImHereReminder()
     /** false = test mode: Maps keeps the real GPS, so a recording holds both it and the app's position. */
     private var sendToMaps = true
-    private var mockScope = MockScope.GOOGLE
+    /** The user's choice: true = always replace the location for all apps. */
+    private var allApps = false
+    /**
+     * What is used now. [MockScope.GOOGLE] keeps the real GPS for the recording, but only while that GPS is good: during
+     * spoofing Google Maps navigation went on showing Lima with it (2026-12-26). Once left, it returns with the next start.
+     */
+    private var mockScope = MockScope.WHOLE_PHONE
+    private var gpsGoodNanos = 0L
 
     private val tick = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtimeNanos()
             // Manual speed is the fallback; a fresh CAN speed (higher priority) overrides it in the engine.
             engine.onSpeed(MotionSource.MANUAL_SPEED, manualSpeedKph / 3.6, now)
+            if (!confirmed) followBeforeTap(now)
             val wasMatched = snapper.match != null
             val e = snapper.estimate(now)
             // The engine's heading was just corrected: that is not a turn of the car.
@@ -88,10 +111,13 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
                 lastLogNanos = now
                 log("ESTIMATE", e)
             }
+            leaveBadGps(now, e)
             if (e.anchored && now - lastPublishNanos >= PUBLISH_PERIOD_NANOS) {
                 lastPublishNanos = now
-                if (sendToMaps) publisher.publish(e, onRoad = snapper.state == RoadSnapper.State.ON_ROAD)
-                if (now - lastSaveNanos >= 10_000_000_000L) {
+                if (sendToMaps && confirmed) publisher.publish(e, onRoad = snapper.state == RoadSnapper.State.ON_ROAD)
+                // Not confirmed: save it only once the car has left the old place.
+                val left = e.speedSource == MotionSource.CAN_SPEED && e.metersSinceAnchor > LEFT_PLACE_M
+                if (now - lastSaveNanos >= 10_000_000_000L && (confirmed || left)) {
                     lastSaveNanos = now
                     saveLast(e.latitude, e.longitude, e.headingDegrees)
                 }
@@ -102,17 +128,26 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
                 else -> "km/h"
             }
             val fusionStatus = fusion.status(now)
+            val carSpeed = if (e.speedSource == MotionSource.CAN_SPEED) e.speedMps else 0.0
+            if (reminder.update(now, confirmed || !sendToMaps, fusionStatus.canLive, carSpeed, gpsGood())) {
+                log("REMINDER", e)
+                signal()
+            }
             // Without the car nothing can tell the hand's turn from the car's: the direction has to be set again.
             val moved = fusion.lastPhoneMove()
-            if (e.anchored && moved != null && moved > anchorNanos && !fusionStatus.canLive) phoneMovedWithoutCar = true
+            if (confirmed && moved != null && moved > anchorNanos && !fusionStatus.canLive) phoneMovedWithoutCar = true
             overlay.setBubbleText(
-                if (e.anchored) "%d\n%s".format(Locale.US, Math.round(kotlin.math.abs(e.speedMps) * 3.6), unit) else "I'm\nhere",
-                e.anchored, phoneMovedWithoutCar
+                when {
+                    confirmed -> "%d\n%s".format(Locale.US, Math.round(kotlin.math.abs(e.speedMps) * 3.6), unit)
+                    reminder.state == ImHereReminder.State.TAP_NOW -> "Tap\nI'm here"
+                    else -> "I'm\nhere"
+                },
+                confirmed, phoneMovedWithoutCar || reminder.state != ImHereReminder.State.NONE
             )
             val car = CarBus.state.value.label + "\n" + snapper.state.label +
                 if (phoneMovedWithoutCar) "\nThe phone was moved: check the direction and tap I'm here again." else ""
             overlay.setCarStatus(car)
-            _status.value = Status(true, e, car)
+            _status.value = Status(true, e.copy(anchored = confirmed), car)
             handler.postDelayed(this, TICK_MS)
         }
     }
@@ -121,6 +156,9 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
 
     override fun onCreate() {
         super.onCreate()
+        val car = CarProfiles.get(this)
+        fusion = HeadingFusion(engine, car.yawStopBias, car.yawMovingOffset)
+        canListener = CarBus.FrameListener(CarCanDecoder(car, canSink)::onFrame)
         gyro = PhoneGyroHeadingSource(this, fusion)
         publisher = MockLocationPublisher(this) { reason ->
             // Never leave Maps without a position: fall back to replacing the location of the whole phone.
@@ -133,20 +171,20 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         }
         overlay = NavOverlay(this, this)
         sendToMaps = prefs().getBoolean("sendToMaps", true)
-        if (prefs().getBoolean("mockWholePhone", false)) mockScope = MockScope.WHOLE_PHONE
+        allApps = prefs().getBoolean("mockWholePhone", false)
         snapper.enabled = prefs().getBoolean("snapToRoads", true)
-        loadRoads()
     }
 
-    /** Takes about a second, so off the main thread; until then the plain dead reckoning is used. */
-    private fun loadRoads() = Thread({
-        try {
-            val roads = RoadGraph.read(assets.open("roads.bin"))
-            handler.post { snapper.roads = roads }
+    /** Takes a second or more, so off the main thread; until then the roads loaded before, or none, are used. */
+    private fun loadRoads(center: RoadTile.Key): Unit = roadLoader.execute {
+        val roads = try {
+            roadTiles.load(center)
         } catch (e: Exception) {
             android.util.Log.w("GnssGuard", "road map not loaded", e)
+            null
         }
-    }, "roads").start()
+        handler.post { snapper.onRoads(center, roads) }
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -181,6 +219,7 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
     override fun onDestroy() {
         if (_status.value.running) log("NAV_OFF", snapper.estimate(SystemClock.elapsedRealtimeNanos()))
         handler.removeCallbacks(tick)
+        roadLoader.shutdown()
         overlay.removeAll()
         CarBus.removeListener(canListener)
         CarBus.release(CAR_USER)
@@ -195,18 +234,25 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
     override fun pickerStart(): PickerStart {
         val now = SystemClock.elapsedRealtimeNanos()
         val e = snapper.estimate(now)
-        val start = PickerStart.choose(e, currentGps(now), savedStart(), DEFAULT_START)
-        pickerSource = start.source
+        val start = PickerStart.choose(e, currentGps(now), savedStart(), DEFAULT_START, confirmed)
+        pickerStart = start
         log("PICKER_OPEN", e) { it.copy(latitude = start.latitude, longitude = start.longitude, headingDegrees = start.headingDegrees) }
         return start
     }
 
     override fun onImHere(latitude: Double, longitude: Double, headingDegrees: Double, headingSetByUser: Boolean): String? {
-        if (sendToMaps) publisher.start(mockScope)?.let { return it }
         val now = SystemClock.elapsedRealtimeNanos()
+        if (sendToMaps) {
+            if (!publisher.isRunning) chooseScope(now)
+            publisher.start(mockScope)?.let { return it }
+        }
         val before = snapper.estimate(now)
         engine.anchor(latitude, longitude, headingDegrees, now)
-        snapper.onAnchor()
+        // The direction the map opened with, unless the place was moved too far for it to mean anything.
+        val offered = pickerStart?.takeIf { headingSetByUser && it.source != PickerStart.Source.DEFAULT }
+            ?.takeIf { WebMercator.distance(it.latitude, it.longitude, latitude, longitude) < SAME_PLACE_M }
+        snapper.onAnchor(offered?.headingDegrees)
+        confirmed = true
         anchorNanos = now
         phoneMovedWithoutCar = false
         log("IM_HERE", engine.estimate(now)) { it.copy(before = before, headingSetByUser = headingSetByUser) }
@@ -222,7 +268,10 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
 
     override fun onSendToMaps(on: Boolean): String? {
         val e = snapper.estimate(SystemClock.elapsedRealtimeNanos())
-        if (on && e.anchored) publisher.start(mockScope)?.let { return it }
+        if (on && confirmed) {
+            chooseScope(SystemClock.elapsedRealtimeNanos())
+            publisher.start(mockScope)?.let { return it }
+        }
         if (!on) publisher.stop()
         sendToMaps = on
         prefs().edit().putBoolean("sendToMaps", on).apply()
@@ -230,14 +279,16 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         return null
     }
 
-    override fun mockWholePhone(): Boolean = mockScope == MockScope.WHOLE_PHONE
+    override fun mockWholePhone(): Boolean = allApps
 
     override fun onMockWholePhone(on: Boolean): String? {
-        mockScope = if (on) MockScope.WHOLE_PHONE else MockScope.GOOGLE
+        allApps = on
+        // From "all apps" the state of the real GPS is unknown, so "auto" takes effect with the next start.
+        if (on || !publisher.isRunning) chooseScope(SystemClock.elapsedRealtimeNanos())
         prefs().edit().putBoolean("mockWholePhone", on).apply()
         val e = snapper.estimate(SystemClock.elapsedRealtimeNanos())
-        log(if (on) "MOCK_WHOLE_PHONE" else "MOCK_GOOGLE", e)
-        return if (sendToMaps && e.anchored) publisher.start(mockScope) else null
+        log(if (on) "MOCK_ALL_APPS" else "MOCK_AUTO", e)
+        return if (sendToMaps && confirmed) publisher.start(mockScope) else null
     }
 
     override fun snapToRoads(): Boolean = snapper.enabled
@@ -257,6 +308,60 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
     override fun onTurnOff() = stopSelf()
 
     // ---- helpers ----
+
+    /** Counts the way from where the car was left, or from the real GPS while the detector trusts it. */
+    private fun followBeforeTap(now: Long) {
+        val e = snapper.estimate(now)
+        val gps = currentGps(now)?.takeIf {
+            it.trusted && it.ageSeconds in 0.0..2.0 && it.speedMps >= PickerStart.MIN_BEARING_SPEED_MPS && it.bearingDegrees != null
+        }
+        if (gps != null && (!e.anchored || WebMercator.distance(e.latitude, e.longitude, gps.latitude, gps.longitude) > GPS_DISAGREES_M)) {
+            startFrom(gps.latitude, gps.longitude, gps.bearingDegrees!!, now, "AUTO_GPS")
+        } else if (!e.anchored && fusion.status(now).canLive) {
+            savedStart()?.let { startFrom(it.latitude, it.longitude, it.headingDegrees, now, "AUTO_SAVED") }
+        }
+    }
+
+    private fun startFrom(latitude: Double, longitude: Double, heading: Double, now: Long, event: String) {
+        engine.anchor(latitude, longitude, heading, now)
+        snapper.onAnchor()
+        lastMotion = null // the new heading is not a turn of the car
+        log(event, engine.estimate(now))
+    }
+
+    /** One beep and one vibration. */
+    private fun signal() {
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
+            handler.postDelayed({ tone.release() }, 1_000L)
+        }
+        @Suppress("DEPRECATION")
+        runCatching {
+            (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
+                .vibrate(VibrationEffect.createOneShot(400L, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+
+    private fun gpsGood(): Boolean =
+        MonitoringController.get(this).detectorState.value.let {
+            it?.integrity == IntegrityState.NORMAL && it.quality == GnssQualityState.OK
+        }
+
+    private fun chooseScope(now: Long) {
+        mockScope = if (!allApps && gpsGood()) MockScope.GOOGLE else MockScope.WHOLE_PHONE
+        gpsGoodNanos = now
+    }
+
+    /** Replaces the location for all apps as soon as the real GPS is spoofed, lost or no longer watched. */
+    private fun leaveBadGps(now: Long, e: DeadReckoningEngine.Estimate) {
+        if (mockScope != MockScope.GOOGLE || !publisher.isRunning) return
+        if (gpsGood()) gpsGoodNanos = now
+        if (now - gpsGoodNanos < BAD_GPS_NANOS) return
+        mockScope = MockScope.WHOLE_PHONE
+        publisher.start(mockScope)
+        log("GPS_BAD_ALL_APPS", e)
+    }
 
     private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -295,9 +400,9 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         val row = NavLogRow(
             event, now, System.currentTimeMillis(), estimate,
             landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
-            startedFrom = if (event == "PICKER_OPEN" || event == "IM_HERE") pickerSource?.name else null,
+            startedFrom = if (event == "PICKER_OPEN" || event == "IM_HERE") pickerStart?.source?.name else null,
             fusion = fusion.status(now),
-            sentToMaps = sendToMaps,
+            sentToMaps = sendToMaps && confirmed,
             roads = snapper.state.name,
             roadConfidence = snapper.match?.confidence,
             raw = engine.estimate(now)
@@ -309,7 +414,7 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "I'm here navigation", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Navigation without GPS", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val openApp = PendingIntent.getActivity(
@@ -324,7 +429,7 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("I'm here navigation is on")
+            .setContentTitle("Navigation without GPS is on")
             .setContentText("Tap the floating button to set your position. Turn off to get real GPS back.")
             .setOngoing(true)
             .setContentIntent(openApp)
@@ -341,6 +446,10 @@ class NavAssistService : Service(), NavOverlay.Callbacks {
         private const val CAR_USER = "nav"
         private const val PREFS = "nav_assist"
         private const val TICK_MS = 100L
+        private const val SAME_PLACE_M = 150.0
+        private const val LEFT_PLACE_M = 50.0
+        private const val GPS_DISAGREES_M = 100.0
+        private const val BAD_GPS_NANOS = 3_000_000_000L
         private const val PUBLISH_PERIOD_NANOS = 1_000_000_000L
         private const val LOG_PERIOD_NANOS = 1_000_000_000L
         private val DEFAULT_START = PickerStart(50.4501, 30.5234, 0.0, PickerStart.Source.DEFAULT) // Kyiv centre

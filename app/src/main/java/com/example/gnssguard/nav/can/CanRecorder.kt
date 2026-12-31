@@ -1,5 +1,6 @@
 package com.example.gnssguard.nav.can
 
+import com.example.gnssguard.nav.CarProfiles
 import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
@@ -118,8 +119,10 @@ class CanRecorder(context: Context) {
         uri = u
         val s = GZIPOutputStream(appContext.contentResolver.openOutputStream(u) ?: error("Could not open $name"), 64 * 1024)
         stream = s
+        val profile = CarProfiles.get(appContext)
         val w = OutputStreamWriter(s, Charsets.US_ASCII).buffered(64 * 1024)
-        w.write("# GNSS Guard CAN log, CANable Pro LISTEN_ONLY 500 kbit/s, candump format\n")
+        w.write("# GNSS Guard CAN log, CANable Pro LISTEN_ONLY ${profile.bitrate / 1000} kbit/s, candump format\n")
+        w.write("# car profile: ${profile.name.replace('\n', ' ')}\n")
         w.write("# unixMinusElapsedNanos=$unixMinusElapsedNanos (elapsedRealtimeNanos = candump time in ns - this)\n")
         writer = w
         return w

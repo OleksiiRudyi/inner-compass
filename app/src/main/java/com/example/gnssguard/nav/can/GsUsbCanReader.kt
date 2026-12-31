@@ -33,6 +33,7 @@ import java.util.concurrent.TimeoutException
  */
 class GsUsbCanReader(
     private val context: Context,
+    private val bitrate: Int,
     private val onFrame: (id: Int, packet: ByteArray, dataOffset: Int, dlc: Int, timestampNanos: Long) -> Unit,
     private val onState: (State) -> Unit
 ) {
@@ -129,9 +130,9 @@ class GsUsbCanReader(
             control = GsUsbProtocol.Control { type, req, value, index, buf, len ->
                 c.controlTransfer(type, req, value, index, buf, len, 1_000)
             }
-            val flags = GsUsbProtocol.startListenOnly(control, BITRATE)
+            val flags = GsUsbProtocol.startListenOnly(control, bitrate)
             val hwTs = flags and GsUsbProtocol.FLAG_HW_TIMESTAMP != 0
-            Log.i(TAG, "CANable started LISTEN_ONLY at $BITRATE bit/s, flags 0x${flags.toString(16)}")
+            Log.i(TAG, "CANable started LISTEN_ONLY at $bitrate bit/s, flags 0x${flags.toString(16)}")
 
             // Several reads in flight so the adapter's small FIFO never overflows (~1,500 frames/s).
             repeat(IN_FLIGHT) {
@@ -173,7 +174,8 @@ class GsUsbCanReader(
                     }
                     when {
                         frame.isError -> errors++
-                        frame.isExtended || frame.isRemote -> Unit
+                        // A 29-bit ID this small could be taken for an 11-bit one.
+                        frame.isRemote || frame.isExtended && frame.id <= 0x7FF -> Unit
                         else -> { count++; onFrame(frame.id, buf.array(), frame.dataOffset, frame.dlc, t) }
                     }
                 }
@@ -211,7 +213,6 @@ class GsUsbCanReader(
 
     companion object {
         private const val TAG = "GnssGuardCan"
-        private const val BITRATE = 500_000
         private const val IN_FLIGHT = 16
         private const val ACTION_PERMISSION = "com.example.gnssguard.USB_PERMISSION"
     }

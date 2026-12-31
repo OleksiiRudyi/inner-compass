@@ -1,10 +1,10 @@
-# GNSS Resilience — Project Context
+# Inner Compass — Project Context
 
 ## 1. Project overview
 
-**Project name:** GNSS Resilience
+**Project name:** Inner Compass: Car Navigation (short name, used under the app icon: Inner Compass)
 
-GNSS Resilience is an Android application for investigating and improving navigation resilience during GNSS jamming and spoofing.
+Inner Compass is an Android application for investigating and improving navigation resilience during GNSS jamming and spoofing.
 
 Primary test device:
 
@@ -13,11 +13,7 @@ Primary test device:
 - Kotlin
 - Jetpack Compose
 
-The project is currently in **Phase 1: GNSS monitoring and data collection**.
-
-The immediate goal is to characterize the GNSS receiver's normal behavior and collect data that can later be compared with GNSS spoofing/jamming conditions.
-
-The project should not jump directly to hard-coded spoofing decisions. First collect real measurements and establish a baseline.
+State on 31 December 2026: version 0.9.4. GNSS monitoring, recording, a live integrity detector and navigation without GPS are implemented. `README.md` describes how they work and how accurate they are; this file gives the background and the decisions behind them.
 
 ---
 
@@ -42,9 +38,9 @@ The long-term objective is to maintain useful navigation information despite GNS
 
 ## 3. Long-term roadmap
 
-### Phase 1 — GNSS Monitor
+### Phase 1 — GNSS Monitor (implemented)
 
-Collect:
+Collects:
 
 - latitude / longitude
 - accuracy
@@ -57,8 +53,8 @@ Collect:
 - AGC
 - constellation
 - GNSS time
-- later: frequency/band information
-- later: carrier phase / ADR if available
+- frequency/band information
+- carrier phase / ADR where available
 - persistent logs
 
 ### Phase 2 — External GNSS reference station
@@ -109,32 +105,17 @@ Detect and potentially compensate for spoofing.
 
 Not implemented yet.
 
-### Phase 5 — Dead reckoning
+### Phase 5 — Dead reckoning (implemented)
 
-Potential future sensors:
-
-- accelerometer
-- gyroscope
-- magnetometer
-- rotation vector
-- GNSS velocity
-- GNSS bearing
-- barometer if useful
+Speed, yaw rate, wheel speeds and reverse gear come from the car's CAN bus (CANable Pro, listen-only); the phone adds its gyroscope and gravity sensor. The result is kept on an offline road map of Ukraine. Which signals an individual car has is described by a car profile (`AI_CAR_SETUP.md`).
 
 Purpose:
 
 Continue estimating movement while GNSS is unreliable.
 
-Not implemented yet.
+### Phase 6 — Navigation-app integration (implemented)
 
-### Phase 6 — Navigation-app integration
-
-Potential future goal:
-
-- provide corrected/mock location to Android
-- potentially allow applications such as Waze or Google Maps to use the corrected position
-
-Not implemented yet.
+The calculated position is given to Google Maps, or to all apps, as an Android mock location.
 
 ---
 
@@ -188,7 +169,7 @@ Avoid rules such as:
 
 These can produce false positives.
 
-The eventual detector should use temporal behavior and multiple independent indicators.
+The detector (`GnssIntegrityDetector.kt`) therefore uses temporal behavior and multiple indicators. Check changes to it against recorded data with `tools/gnss-offline-replay`.
 
 ---
 
@@ -196,51 +177,22 @@ The eventual detector should use temporal behavior and multiple independent indi
 
 The application successfully builds and runs on the Samsung Galaxy S24.
 
-Current UI displays:
+Main screen, top to bottom:
 
-### LOCATION
+- GNSS integrity state, with START / STOP MONITORING
+- car card: car profile with CHANGE, and the CANable status (green, amber, grey)
+- NAVIGATE WITHOUT GPS / BACK TO REAL GPS
+- START / STOP RECORDING
+- DETAILS (hidden by default): location, GNSS summary, constellations, signal frequencies
+- SETTINGS: light theme (dark is the default), app version
 
-- Latitude
-- Longitude
-- Accuracy
-- Speed
-- Bearing
+A floating "I'm here" button opens a map over other apps, where the driver sets the place and direction.
 
-### GNSS STATUS
-
-- Satellites visible
-- Used in fix
-- Raw measurements
-- Average C/N0
-- Max C/N0
-- Average AGC
-
-### CONSTELLATIONS
-
-- GPS
-- GLONASS
-- Galileo
-- BeiDou
-- QZSS
-- NavIC
-- SBAS
-- Other
-
-The current application is diagnostic only.
-
-It does not:
-
-- replace Android system location
-- inject mock locations
-- integrate with Waze/Google Maps
-- perform dead reckoning
-- correct spoofed coordinates
-- communicate with a reference station
-- persist GNSS logs yet
+Not implemented: a GNSS reference station, a reference server and GNSS corrections (phases 2 to 4).
 
 ---
 
-## 6. Confirmed hardware test
+## 6. First hardware test (autumn 2026)
 
 Tested on Samsung Galaxy S24.
 
@@ -293,42 +245,15 @@ Package:
 com.example.gnssguard
 ```
 
-Current files:
+The main source files are listed in `AGENTS.md`.
 
-```text
-app/src/main/java/com/example/gnssguard/
-├── GnssModels.kt
-├── GnssMonitor.kt
-├── LocationRepository.kt
-└── MainActivity.kt
-```
-
-Note: the current Android application/package identifiers still use `com.example.gnssguard`. The project display/name is being treated as **GNSS Resilience**. Do not rename package/application IDs unless explicitly requested.
+Note: the current Android application/package identifiers still use `com.example.gnssguard`. The project display/name is being treated as **Inner Compass**. Do not rename package/application IDs unless explicitly requested.
 
 ---
 
 ## 8. Current data models
 
-`GnssModels.kt`:
-
-```kotlin
-data class SatelliteInfo(
-    val svid: Int,
-    val constellation: Int,
-    val cn0DbHz: Float,
-    val agcDb: Float?,
-    val usedInFix: Boolean
-)
-
-data class GnssSnapshot(
-    val satellites: List<SatelliteInfo> = emptyList(),
-    val measurementCount: Int = 0,
-    val averageCn0: Double = 0.0,
-    val maxCn0: Float = 0f,
-    val averageAgc: Double? = null,
-    val gnssTimeNanos: Long? = null
-)
-```
+See `GnssModels.kt` (satellites, snapshot, raw measurements) and `GnssDetectorModels.kt` (detector input, evidence and state).
 
 ---
 
@@ -353,6 +278,7 @@ Raw measurements currently collect:
 - `measurement.hasAutomaticGainControlLevelDb()`
 - `measurement.automaticGainControlLevelDb`
 - `event.clock.timeNanos`
+- the other per-signal fields of `RawGnssMeasurement` in `GnssModels.kt`
 
 The C/N0 list is explicitly typed as `List<Float>` to avoid Kotlin numeric type inference issues:
 
@@ -413,11 +339,7 @@ SystemClock.elapsedRealtime()
 
 They are different clock domains.
 
-Currently GNSS time is simply stored:
-
-```kotlin
-gnssTimeNanos = event.clock.timeNanos
-```
+The receiver clock value is stored as `measurementClockTimeNanos` and is not compared with other clocks.
 
 Any future time-consistency implementation must account for Android GNSS clock semantics correctly.
 
@@ -451,7 +373,7 @@ LocationManager.GPS_PROVIDER
 
 rather than fused location.
 
-This is intentional for Phase 1 because the project is focused on GNSS behavior.
+This is intentional, because the project is focused on GNSS behavior.
 
 It provides:
 
@@ -461,26 +383,19 @@ It provides:
 - speed
 - bearing
 
-for display and future consistency analysis.
+for display, recording and the integrity detector.
 
 ---
 
 ## 12. Current MainActivity
 
-`MainActivity`:
+`MainActivity` only shows state and forwards button presses:
 
-- requests fine/coarse location permission
-- initializes `GnssMonitor`
-- initializes `LocationRepository`
-- displays the Compose UI
-- starts monitoring
-- stops monitoring in `onDestroy()`
-
-Potential cleanup item:
-
-`startMonitoring()` may potentially be invoked both after permission is granted and from `onCreate()` when permission is already granted.
-
-Review this before adding more complex callbacks/logging.
+- requests the location, notification and "display over other apps" permissions
+- `MonitoringController` owns monitoring, recording and the detector; `MonitoringService` keeps them running with the screen off
+- `NavAssistService` runs the navigation without GPS
+- monitoring does not start by itself: the user presses START MONITORING, or START RECORDING, which starts both
+- while the screen is visible, the CANable is read (listen-only) to show its status
 
 ---
 
@@ -500,6 +415,7 @@ Dependencies include:
 
 ```kotlin
 implementation("androidx.core:core-ktx:1.15.0")
+implementation("com.google.android.gms:play-services-location:21.3.0")
 implementation("androidx.activity:activity-compose:1.10.0")
 implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
@@ -516,46 +432,18 @@ Do not upgrade these versions unless explicitly requested or required by a concr
 
 ---
 
-## 14. Immediate next milestone: CSV logging
+## 14. Recording
 
-The next development task is persistent GNSS logging.
+START RECORDING writes these files to `Downloads/GNSS Resilience` (the folder keeps the project's old name on purpose, so that new recordings stay beside the old ones):
 
-Desired behavior:
-
-- START begins monitoring
-- user can start/stop recording
-- measurements are written to CSV
-- target logging interval is approximately 1 second
-
-At minimum record:
-
-```text
-timestamp
-latitude
-longitude
-accuracy
-speed
-bearing
-satellitesVisible
-satellitesUsedInFix
-rawMeasurementCount
-averageCn0
-maxCn0
-averageAgc
-gnssTimeNanos
-constellation counts
-```
-
-Later consider per-satellite data:
-
-- SVID
-- constellation
-- frequency
-- C/N0
-- AGC
-- measurement state
-- ADR/carrier phase
-- multipath-related fields where available
+| File | Content |
+|---|---|
+| `gnss_log_*.csv` | One row a second: position, satellites, C/N0, AGC, detector state |
+| `gnss_measurements_*.csv` | Raw measurements of every signal |
+| `gnss_motion_*.csv` | Phone sensors at about 50 Hz and GNSS fixes |
+| `gnss_receiver_*.csv` | Position straight from the GNSS receiver, also while the phone's location is replaced |
+| `gnss_nav_*.csv` | What the navigation without GPS did |
+| `gnss_can_*.log.gz` | All CAN frames, if the CANable is connected |
 
 ### Logging architecture
 
@@ -579,26 +467,10 @@ This keeps storage and UI work away from the GNSS callback.
 
 ## 15. Future analysis plan
 
-After CSV logging is implemented:
-
-1. Record normal GNSS operation.
-2. Record different environments and conditions.
-3. Record real GNSS interference/spoofing events when available.
-4. Compare temporal behavior of:
-   - C/N0
-   - AGC
-   - satellite count
-   - constellation distribution
-   - used-in-fix count
-   - measurement availability
-   - location
-   - accuracy
-   - speed/bearing
-   - GNSS time
-
-The first objective is receiver characterization and baseline collection.
-
-Only after obtaining real data should spoofing/jamming detection thresholds or models be designed.
+1. Record more normal drives, in different places and seasons.
+2. Record real interference and spoofing when it happens.
+3. Compare the temporal behavior of C/N0, AGC, satellites, constellations, position, speed and GNSS time.
+4. Replay the recordings through the detector and the navigation before changing thresholds or constants.
 
 ---
 

@@ -12,19 +12,31 @@ android {
         applicationId = "com.example.gnssguard"
         minSdk = 29
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.7.2"
+        versionCode = 24
+        versionName = "0.9.4"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Same key as the debug builds, so a release installs over them and keeps the app's data.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        noCompress += "bin" // the road map is compressed already
+    }
+
+    lint {
+        // Concerns FragmentActivity only. MainActivity is a ComponentActivity; the old Fragment library
+        // comes with play-services-location and the app does not use it.
+        disable += "InvalidFragmentVersionForActivityResult"
     }
 
     kotlinOptions {

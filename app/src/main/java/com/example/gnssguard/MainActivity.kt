@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -64,6 +66,58 @@ class MainActivity : ComponentActivity() {
             pendingStartNav = false
         }
 
+    private val profileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                // Navigation or recording may have been started while the file list was open.
+                val problem = if (carInUse()) "stop navigation and recording first"
+                    else withCarReleased { com.example.gnssguard.nav.CarProfiles.open(this, uri) }
+                android.widget.Toast.makeText(
+                    this,
+                    if (problem == null) "Car: ${com.example.gnssguard.nav.CarProfiles.get(this).name}"
+                    else "Car profile not opened: $problem",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+    private fun carInUse() =
+        com.example.gnssguard.nav.NavAssistService.status.value.running || controller.csvLogger.state.value.isRecording
+
+    private var visible = false
+
+    /** While the screen is open the CANable is read, so its status can be checked before a drive. Listen-only, as always. */
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        com.example.gnssguard.nav.can.CarBus.acquire(this, SCREEN_CAR_USER)
+    }
+
+    override fun onStop() {
+        visible = false
+        com.example.gnssguard.nav.can.CarBus.release(SCREEN_CAR_USER)
+        super.onStop()
+    }
+
+    /** The bit rate comes from the profile, so the adapter is reopened when the profile changes. */
+    private fun <T> withCarReleased(change: () -> T): T {
+        com.example.gnssguard.nav.can.CarBus.release(SCREEN_CAR_USER)
+        return try {
+            change()
+        } finally {
+            if (visible) com.example.gnssguard.nav.can.CarBus.acquire(this, SCREEN_CAR_USER)
+        }
+    }
+
+    /** Dark status bar icons on the light theme. Before Android 15 the bars have their own dark background. */
+    private fun setBarIcons(light: Boolean) {
+        if (Build.VERSION.SDK_INT < 35) return
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         reconnectCarIfUsbAttached(intent)
@@ -80,8 +134,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         reconnectCarIfUsbAttached(intent)
         controller = MonitoringController.get(this)
+        com.example.gnssguard.nav.CarProfiles.get(this)
+        ThemeSetting.load(this)
 
         setContent {
+            val light by ThemeSetting.light.collectAsState()
+            androidx.compose.runtime.LaunchedEffect(light) { setBarIcons(light) }
             val snapshot by controller.gnssMonitor.snapshot.collectAsState()
             val receiverFix by controller.gnssMonitor.receiverFix.collectAsState()
             val rawMeasurements by controller.gnssMonitor.rawMeasurements.collectAsState()
@@ -91,9 +149,10 @@ class MainActivity : ComponentActivity() {
             val detector by controller.detectorState.collectAsState()
             val navStatus by com.example.gnssguard.nav.NavAssistService.status.collectAsState()
             val carState by com.example.gnssguard.nav.can.CarBus.state.collectAsState()
+            val car by com.example.gnssguard.nav.CarProfiles.current.collectAsState()
             val canRecording by controller.canRecorder.status.collectAsState()
 
-            MaterialTheme {
+            AppTheme(light) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     GnssScreen(
                         location = location,
@@ -101,13 +160,17 @@ class MainActivity : ComponentActivity() {
                         rawMeasurements = rawMeasurements,
                         receiverFix = receiverFix,
                         recording = recording,
-                        carStatus = when {
-                            canRecording.recording && carState is com.example.gnssguard.nav.can.GsUsbCanReader.State.Running ->
-                                "${carState.label} • ${canRecording.frames} frames recorded" +
-                                    if (canRecording.dropped > 0) " (${canRecording.dropped} dropped)" else ""
-                            canRecording.recording || navStatus.running -> carState.label
-                            else -> canRecording.message
-                        },
+                        lightTheme = light,
+                        onLightTheme = { ThemeSetting.setLight(this, it) },
+                        carLink = com.example.gnssguard.nav.can.CarLink.of(carState),
+                        carMessage = if (canRecording.recording) "" else canRecording.message,
+                        carDetails = carState.label +
+                            (if (canRecording.recording) " • ${canRecording.frames} frames recorded" else "") +
+                            if (canRecording.dropped > 0) " (${canRecording.dropped} dropped)" else "",
+                        car = car,
+                        carInUse = navStatus.running || recording.isRecording,
+                        onOpenCarProfile = { profileLauncher.launch(arrayOf("*/*")) },
+                        onBuiltInCar = { if (!carInUse()) withCarReleased { com.example.gnssguard.nav.CarProfiles.useBuiltIn(this) } },
                         monitoringStarted = monitoring,
                         detector = detector,
                         navRunning = navStatus.running,
@@ -151,7 +214,7 @@ class MainActivity : ComponentActivity() {
         }
         if (!android.provider.Settings.canDrawOverlays(this)) {
             android.widget.Toast.makeText(
-                this, "Allow GNSS Resilience to display over other apps, then tap the button again",
+                this, "Allow Inner Compass to display over other apps, then tap the button again",
                 android.widget.Toast.LENGTH_LONG
             ).show()
             startActivity(
@@ -182,6 +245,10 @@ class MainActivity : ComponentActivity() {
         }
         permissionLauncher.launch(permissions.toTypedArray())
     }
+
+    private companion object {
+        const val SCREEN_CAR_USER = "screen"
+    }
 }
 
 @androidx.compose.runtime.Composable
@@ -191,7 +258,15 @@ private fun GnssScreen(
     rawMeasurements: List<RawGnssMeasurement>,
     receiverFix: com.example.gnssguard.nav.ReceiverFix?,
     recording: CsvLogger.RecordingState,
-    carStatus: String,
+    lightTheme: Boolean,
+    onLightTheme: (Boolean) -> Unit,
+    carLink: com.example.gnssguard.nav.can.CarLink,
+    carMessage: String,
+    carDetails: String,
+    car: com.example.gnssguard.nav.CarProfile?,
+    carInUse: Boolean,
+    onOpenCarProfile: () -> Unit,
+    onBuiltInCar: () -> Unit,
     monitoringStarted: Boolean,
     detector: DetectorState?,
     navRunning: Boolean,
@@ -199,7 +274,6 @@ private fun GnssScreen(
     onMonitoringToggle: () -> Unit,
     onRecordingToggle: () -> Unit
 ) {
-    val used = snapshot.satellites.count { it.usedInFix }
     // Ticks once per second so "N s ago" labels stay current even when no new data arrives.
     val nowElapsedMillis by androidx.compose.runtime.produceState(SystemClock.elapsedRealtime()) {
         while (true) {
@@ -224,35 +298,92 @@ private fun GnssScreen(
                 "v${info.versionName} (${info.longVersionCode})"
             }.getOrDefault("v?")
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.Top
-        ) {
-            Text(
-                text = "GNSS Resilience",
-                style = MaterialTheme.typography.headlineMedium
-            )
-            Text(
-                text = versionLabel,
-                style = MaterialTheme.typography.labelMedium
-            )
+        Column {
+            Text("Inner Compass", style = MaterialTheme.typography.headlineMedium)
+            Text("Car Navigation", style = MaterialTheme.typography.titleMedium)
         }
 
-        Text(
-            text = "Phase 1 • GNSS Monitor",
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Text(if (recording.isRecording) "Recording: ${recording.message}" else recording.message)
-        if (carStatus.isNotEmpty()) Text(carStatus, style = MaterialTheme.typography.bodySmall)
-
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         val lastFixAgeSeconds = location?.let { (nowElapsedMillis - it.elapsedRealtimeNanos / 1_000_000L) / 1000 }
-        IntegrityBanner(monitoringStarted, detector, lastFixAgeSeconds)
+        IntegrityBanner(monitoringStarted, detector, lastFixAgeSeconds, onMonitoringToggle)
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        if (car != null) CarCard(car, carLink, carInUse, onOpenCarProfile, onBuiltInCar)
+        if (carMessage.isNotEmpty()) Text(carMessage, style = MaterialTheme.typography.bodySmall)
+
+        Spacer(Modifier.height(6.dp))
+        MainButton(
+            if (navRunning) "BACK TO REAL GPS" else "NAVIGATE WITHOUT GPS",
+            active = navRunning, color = AppColors.Action, contentColor = Color.White, onClick = onNavToggle
+        )
+        MainButton(
+            if (recording.isRecording) "STOP RECORDING" else "START RECORDING",
+            active = recording.isRecording, color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface, onClick = onRecordingToggle
+        )
+        // The file being written, the saved file or an error; nothing before the first recording.
+        if (recording.isRecording) Text("Recording: ${recording.message}", style = MaterialTheme.typography.bodySmall)
+        else if (recording != CsvLogger.RecordingState()) Text(recording.message, style = MaterialTheme.typography.bodySmall)
+
+        var showDetails by rememberSaveable { mutableStateOf(false) }
+        var settingsOpen by remember { mutableStateOf(false) }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            androidx.compose.material3.TextButton(onClick = { showDetails = !showDetails }) {
+                Text(if (showDetails) "▼  HIDE DETAILS" else "▶  DETAILS")
+            }
+            androidx.compose.material3.TextButton(onClick = { settingsOpen = true }) { Text("SETTINGS") }
+        }
+        if (settingsOpen) SettingsDialog(lightTheme, onLightTheme, versionLabel) { settingsOpen = false }
+        if (showDetails) {
+            Details(location, snapshot, rawMeasurements, receiverFix, monitoringStarted, detector, carDetails, nowElapsedMillis)
+        }
+    }
+}
+
+/** One of the two everyday actions. Red while [active], when a tap stops it. */
+@androidx.compose.runtime.Composable
+private fun MainButton(label: String, active: Boolean, color: Color, contentColor: Color, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+        shape = MaterialTheme.shapes.medium,
+        colors = if (active) {
+            ButtonDefaults.buttonColors(containerColor = Color(0xFFEF9A9A), contentColor = Color(0xFF3E1717))
+        } else {
+            ButtonDefaults.buttonColors(containerColor = color, contentColor = contentColor)
+        }
+    ) {
+        Text(label, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+    }
+}
+
+/** Raw GNSS readings for people who want to see how the receiver behaves. Hidden until asked for. */
+@androidx.compose.runtime.Composable
+private fun Details(
+    location: android.location.Location?,
+    snapshot: GnssSnapshot,
+    rawMeasurements: List<RawGnssMeasurement>,
+    receiverFix: com.example.gnssguard.nav.ReceiverFix?,
+    monitoringStarted: Boolean,
+    detector: DetectorState?,
+    carDetails: String,
+    nowElapsedMillis: Long
+) {
+    val used = snapshot.satellites.count { it.usedInFix }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "Navigation needs Inner Compass as the mock location app (Developer options > Select mock location app).",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(carDetails, style = MaterialTheme.typography.bodySmall)
+        if (monitoringStarted && detector != null) {
+            Text(
+                "Detector: ${qualityText(detector.quality)} • " +
+                    (detector.evidence.joinToString(", ") { it.name.lowercase().replace('_', ' ') }.ifEmpty { "no signs of a problem" }),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         HorizontalDivider()
-        Spacer(Modifier.height(10.dp))
 
         Text("LOCATION", style = MaterialTheme.typography.titleMedium)
 
@@ -322,76 +453,103 @@ private fun GnssScreen(
             }"
         )
 
-        Spacer(Modifier.height(10.dp))
         HorizontalDivider()
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onMonitoringToggle,
-                modifier = Modifier.weight(1f),
-                colors = if (monitoringStarted) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFEF9A9A),
-                        contentColor = Color(0xFF3E1717)
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                }
-            ) {
-                Text(
-                    if (monitoringStarted) "STOP MONITORING" else "START MONITORING",
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center
-                )
-            }
-            Button(
-                onClick = onRecordingToggle,
-                modifier = Modifier.weight(1f),
-                colors = if (recording.isRecording) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFEF9A9A),
-                        contentColor = Color(0xFF3E1717)
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                }
-            ) {
-                Text(
-                    if (recording.isRecording) "STOP RECORDING" else "START RECORDING",
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Button(
-            onClick = onNavToggle,
-            modifier = Modifier.fillMaxWidth(),
-            colors = if (navRunning) {
-                ButtonDefaults.buttonColors(containerColor = Color(0xFFEF9A9A), contentColor = Color(0xFF3E1717))
-            } else {
-                ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
-            }
-        ) {
-            Text(
-                if (navRunning) "TURN OFF \"I'M HERE\" (REAL GPS BACK)" else "SHOW \"I'M HERE\" BUTTON OVER MAPS",
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
-        }
-        Text(
-            "Needs GNSS Resilience as the mock location app (Developer options > Select mock location app).",
-            style = MaterialTheme.typography.bodySmall
-        )
-
-        Spacer(Modifier.height(10.dp))
         ConstellationDashboard(snapshot, rawMeasurements)
     }
+}
+
+/** The car: whose CAN signals are used (a tap on it lets the user choose another one), and whether they arrive. */
+@androidx.compose.runtime.Composable
+private fun CarCard(
+    car: com.example.gnssguard.nav.CarProfile,
+    link: com.example.gnssguard.nav.can.CarLink,
+    inUse: Boolean,
+    onOpen: () -> Unit,
+    onBuiltIn: () -> Unit
+) {
+    var choosing by remember { mutableStateOf(false) }
+    androidx.compose.material3.OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !inUse, role = androidx.compose.ui.semantics.Role.Button) { choosing = true }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("CAR PROFILE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(car.name, style = MaterialTheme.typography.titleMedium)
+                if (!car.verified) {
+                    Text(
+                        "Experimental profile: compare it with real GPS before you rely on it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (inUse) {
+                    Text(
+                        "Stop navigation and recording to change it",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (!inUse) {
+                Surface(color = MaterialTheme.colorScheme.primary, shape = MaterialTheme.shapes.small) {
+                    Text("CHANGE", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        CarLinkBand(link)
+    }
+    if (choosing) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("Car profile") },
+            text = { Text("A profile tells the app where your car keeps speed and turning on its CAN bus. AI_CAR_SETUP.md explains how to make one.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { choosing = false; onOpen() }) { Text("Open a file") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { choosing = false; onBuiltIn() }) { Text("Honda Accord 2011") }
+            }
+        )
+    }
+}
+
+/** Green while car data arrives, amber when something has to be done, grey without the adapter. Always in words too. */
+@androidx.compose.runtime.Composable
+private fun CarLinkBand(link: com.example.gnssguard.nav.can.CarLink) {
+    val (background, foreground) = when (link.level) {
+        com.example.gnssguard.nav.can.CarLink.Level.OK -> AppColors.Good to Color.White
+        com.example.gnssguard.nav.can.CarLink.Level.ATTENTION -> AppColors.Warning to AppColors.OnWarning
+        com.example.gnssguard.nav.can.CarLink.Level.OFF ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(color = background, contentColor = foreground, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(link.title, style = MaterialTheme.typography.titleMedium)
+            if (link.hint.isNotEmpty()) Text(link.hint, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun SettingsDialog(lightTheme: Boolean, onLightTheme: (Boolean) -> Unit, version: String, onClose: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Light theme", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    androidx.compose.material3.Switch(checked = lightTheme, onCheckedChange = onLightTheme)
+                }
+                Text("Inner Compass $version", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onClose) { Text("Close") } }
+    )
 }
 
 private fun ageText(seconds: Long): String = when {
@@ -402,17 +560,17 @@ private fun ageText(seconds: Long): String = when {
 }
 
 @androidx.compose.runtime.Composable
-private fun IntegrityBanner(monitoringStarted: Boolean, detector: DetectorState?, lastFixAgeSeconds: Long?) {
+private fun IntegrityBanner(monitoringStarted: Boolean, detector: DetectorState?, lastFixAgeSeconds: Long?, onToggle: () -> Unit) {
     val (label, background, foreground) = when {
-        !monitoringStarted -> Triple("Integrity: monitoring off", Color(0xFFE0E0E0), Color(0xFF424242))
-        detector == null -> Triple("Integrity: starting…", Color(0xFFE0E0E0), Color(0xFF424242))
+        !monitoringStarted -> Triple("Integrity: monitoring off", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+        detector == null -> Triple("Integrity: starting…", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
         detector.integrity == IntegrityState.SPOOF_SUSPECTED ->
-            Triple("SPOOFING SUSPECTED — do not trust position", Color(0xFFC62828), Color.White)
+            Triple("SPOOFING SUSPECTED — do not trust position", AppColors.Bad, Color.White)
         detector.integrity == IntegrityState.INTEGRITY_ANOMALY ->
-            Triple("Integrity anomaly — position may be wrong", Color(0xFFF9A825), Color(0xFF3E2700))
+            Triple("Integrity anomaly — position may be wrong", AppColors.Warning, AppColors.OnWarning)
         detector.integrity == IntegrityState.NORMAL ->
-            Triple("Integrity: normal", Color(0xFF2E7D32), Color.White)
-        else -> Triple("Integrity: unknown (${qualityText(detector.quality)})", Color(0xFFE0E0E0), Color(0xFF424242))
+            Triple("Integrity: normal", AppColors.Good, Color.White)
+        else -> Triple("Integrity: unknown (${qualityText(detector.quality)})", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Surface(color = background, contentColor = foreground, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -423,11 +581,12 @@ private fun IntegrityBanner(monitoringStarted: Boolean, detector: DetectorState?
                     style = MaterialTheme.typography.headlineSmall
                 )
             }
-            if (detector != null && monitoringStarted && detector.evidence.isNotEmpty()) {
-                Text(
-                    detector.evidence.joinToString(", ") { it.name.lowercase().replace('_', ' ') },
-                    style = MaterialTheme.typography.bodySmall
-                )
+            androidx.compose.material3.OutlinedButton(
+                onClick = onToggle,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = foreground),
+                border = androidx.compose.foundation.BorderStroke(1.dp, foreground)
+            ) {
+                Text(if (monitoringStarted) "STOP MONITORING" else "START MONITORING")
             }
         }
     }

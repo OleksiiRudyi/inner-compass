@@ -40,6 +40,7 @@ object GsUsbProtocol {
     const val CAN_RTR_FLAG = 0x40000000
     const val CAN_ERR_FLAG = 0x20000000
     const val CAN_SFF_MASK = 0x7FF
+    const val CAN_EFF_MASK = 0x1FFFFFFF
 
     /** echo_id of a received frame. Anything else is the echo of a frame WE sent: must never happen. */
     const val RX_ECHO_ID = 0xFFFFFFFF.toInt()
@@ -141,7 +142,7 @@ object GsUsbProtocol {
         /** Offset of the data bytes inside the packet buffer. */
         val dataOffset = 12
         var hwTimestampUs = 0L
-        val id get() = canId and CAN_SFF_MASK
+        val id get() = if (isExtended) canId and CAN_EFF_MASK else canId and CAN_SFF_MASK
         val isExtended get() = canId and CAN_EFF_FLAG != 0
         val isError get() = canId and CAN_ERR_FLAG != 0
         val isRemote get() = canId and CAN_RTR_FLAG != 0

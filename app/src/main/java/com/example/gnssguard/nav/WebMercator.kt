@@ -23,6 +23,14 @@ object WebMercator {
 
     fun lat(y: Double): Double = Math.toDegrees(atan(sinh(PI * (1.0 - 2.0 * y))))
 
+    /** Metres between two places (small distances). */
+    fun distance(latA: Double, lonA: Double, latB: Double, lonB: Double): Double {
+        val r = DeadReckoningEngine.EARTH_RADIUS_M
+        return kotlin.math.hypot(
+            Math.toRadians(latB - latA) * r, Math.toRadians(lonB - lonA) * r * cos(Math.toRadians(latA))
+        )
+    }
+
     /** The point [meters] from the given one along [bearingDegrees] (small distances). */
     fun offset(lat: Double, lon: Double, meters: Double, bearingDegrees: Double): Pair<Double, Double> {
         val b = Math.toRadians(bearingDegrees)

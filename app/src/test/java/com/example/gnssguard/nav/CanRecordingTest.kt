@@ -16,6 +16,9 @@ class CanRecordingTest {
         sb.setLength(0)
         CandumpFormat.appendLine(sb, 1_800_000_000_000_007_999L, 0x97, hex("0102"), 0, 2)
         assertEquals("(1800000000.000007) can0 097#0102\n", sb.toString())
+        sb.setLength(0)
+        CandumpFormat.appendLine(sb, 1_800_000_000_000_007_999L, 0x18DAF110, hex("01"), 0, 1)
+        assertEquals("(1800000000.000007) can0 18DAF110#01\n", sb.toString())
     }
 
     @Test fun ringKeepsOrderAndDataFromPacketOffset() {

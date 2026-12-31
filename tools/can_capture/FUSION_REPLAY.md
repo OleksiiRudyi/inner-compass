@@ -6,6 +6,8 @@ GNSS Guard v0.5.0 (code 7). Both drives replayed with GNSS hidden after an ancho
 - **Whole drive**: one anchor 70 s in, no re-anchor: error at the end / median over the drive.
 - Drive 1 = `09_drive` (19 min, 5.0 km). Drive 2 = `10_drive_back` (16 min, 4.0 km). Speed is CAN 0x158 in every row.
 
+> This is the record of the tests on v0.5.0. Changed since then: `HondaFCanDecoder` became `CarCanDecoder`, which reads the IDs from a car profile; the app does detect a phone moved by hand and then uses the car's yaw sensor alone; road matching was added. The app is now called Inner Compass. Current accuracy: main [README](../../README.md).
+
 ## Result: what made the cut
 
 | Signal | CAN | Kept? | Why |

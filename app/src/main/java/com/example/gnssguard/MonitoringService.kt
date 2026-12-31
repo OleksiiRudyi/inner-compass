@@ -75,7 +75,7 @@ class MonitoringService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("GNSS Resilience is monitoring")
+            .setContentTitle("Inner Compass is monitoring")
             .setContentText("GNSS, sensors and recording continue with the screen off")
             .setOngoing(true)
             .setContentIntent(openApp)

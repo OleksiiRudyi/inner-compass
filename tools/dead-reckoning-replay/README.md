@@ -1,12 +1,12 @@
 # Dead-reckoning replay (no-hardware navigation test)
 
 Goal: measure how far a phone-only position estimate (gyro heading + stop detection +
-accelerometer speed) drifts on real drives, before building the mock-location /
-"I'm here" navigation feature.
+accelerometer speed) drifts on real drives. It was made before the "I'm here" navigation,
+which now takes speed from the car and is described in the main [README](../../README.md).
 
 ## 1. Record a drive
 
-GNSS Guard now writes a third file per recording:
+Among the files of each recording, Inner Compass writes:
 `Downloads/GNSS Resilience/gnss_motion_<session>.csv`
 (accelerometer, gyroscope, gravity, game rotation vector at ~50 Hz, plus every GNSS fix).
 
@@ -15,9 +15,9 @@ Before driving:
 - Put the phone in a **rigid mount** and don't touch it during the drive. Moving the phone
   in the mount breaks the calibration for the rest of the recording.
 - Plug the phone into the charger: GNSS + 50 Hz sensors use extra battery. From v0.3.0
-  recording runs in a foreground service (notification "GNSS Guard is monitoring"),
+  recording runs in a foreground service (notification "Inner Compass is monitoring"),
   so the screen can be off.
-- Press START RECORDING while parked, before you set off. Press STOP after parking.
+- Press START RECORDING while parked, before you set off. Press STOP RECORDING after parking.
   Set it up before driving and don't operate the phone while moving.
 
 A good test drive: 15-30 min of normal city driving with traffic lights, turns, and a few

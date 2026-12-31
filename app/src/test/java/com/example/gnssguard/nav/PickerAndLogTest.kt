@@ -32,6 +32,14 @@ class PickerStartTest {
         assertEquals(45.0, PickerStart.choose(estimate(false), gps(speed = 0.0), saved, default).headingDegrees, 1e-9)
     }
 
+    @Test fun countedPlaceBeforeTheTapGivesWayToTrustedGpsOnly() {
+        fun choose(g: PickerStart.Gps?) = PickerStart.choose(estimate(true), g, saved, default, confirmed = false)
+        assertEquals(PickerStart.Source.GPS, choose(gps()).source)
+        assertEquals(120.0, choose(gps(speed = 0.0)).headingDegrees, 1e-9)
+        assertEquals(PickerStart.Source.APP_ESTIMATE, choose(gps(trusted = false)).source)
+        assertEquals(PickerStart.Source.APP_ESTIMATE, choose(null).source)
+    }
+
     @Test fun untrustedOrOldGpsIsIgnored() {
         assertEquals(PickerStart.Source.LAST_SAVED, PickerStart.choose(estimate(false), gps(trusted = false), saved, default).source)
         assertEquals(PickerStart.Source.LAST_SAVED, PickerStart.choose(estimate(false), gps(age = 60.0), saved, default).source)

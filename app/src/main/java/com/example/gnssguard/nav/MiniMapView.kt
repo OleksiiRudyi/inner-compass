@@ -1,5 +1,6 @@
 package com.example.gnssguard.nav
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -17,8 +18,8 @@ import kotlin.math.pow
 /**
  * Small OSM map with a fixed crosshair in the centre.
  * One finger drags the map; two fingers zoom and twist it. Between touches the map keeps moving with
- * the car ([moveWithCar]), so the cross always shows the spot "I'm here" would set. The bearing that points up the screen
- * ([bearingUp]) is taken as the direction of travel when the user taps "I'm here".
+ * the car ([moveWithCar]), so the cross always shows the spot "I'm here" would set. The blue arrow is the direction of
+ * travel ([travelBearing]); it points up the screen, unless the user turned the map to north ([toggleNorth]).
  */
 class MiniMapView(context: Context) : View(context) {
 
@@ -30,9 +31,10 @@ class MiniMapView(context: Context) : View(context) {
     private val standInSource = Rect()
     private val standInTarget = RectF()
 
-    /** Bearing (degrees clockwise from north) that points up the screen. */
-    var bearingUp = 0.0
-        private set
+    private val heading = MapHeading()
+
+    /** Direction of travel, degrees clockwise from north: what "I'm here" sets. */
+    val travelBearing: Double get() = heading.travel
 
     val centerLatitude: Double get() = WebMercator.lat(my)
     val centerLongitude: Double get() = WebMercator.lon(mx)
@@ -40,7 +42,7 @@ class MiniMapView(context: Context) : View(context) {
     fun setCenter(latitude: Double, longitude: Double, bearing: Double, zoomLevel: Double = zoom) {
         mx = WebMercator.x(longitude)
         my = WebMercator.y(latitude)
-        bearingUp = (bearing + 360.0) % 360.0
+        heading.set(bearing)
         zoom = zoomLevel.coerceIn(MIN_ZOOM, MAX_ZOOM)
         invalidate()
     }
@@ -57,18 +59,34 @@ class MiniMapView(context: Context) : View(context) {
         // Do not pull the map from under the finger. The spot is chosen when the finger lifts, so only the turn is kept.
         if (touching) return
         if (meters == 0.0 && kotlin.math.abs(pendingTurn) < 0.3) return
-        bearingUp = ((bearingUp + pendingTurn) % 360.0 + 360.0) % 360.0
+        heading.carTurned(pendingTurn)
         pendingTurn = 0.0
-        val (lat, lon) = WebMercator.offset(centerLatitude, centerLongitude, meters, bearingUp)
+        val (lat, lon) = WebMercator.offset(centerLatitude, centerLongitude, meters, heading.travel)
         mx = WebMercator.x(lon)
         my = WebMercator.y(lat)
         invalidate()
     }
 
+    /** Turns the map, or the arrow when north is up, by [degrees] clockwise on the screen. */
     fun turnBy(degrees: Double) {
-        bearingUp = ((bearingUp + degrees) % 360.0 + 360.0) % 360.0
+        heading.turnOnScreen(degrees)
         headingSetByUser = true
         invalidate()
+    }
+
+    private var northAnimator: ValueAnimator? = null
+
+    /** Turns the map to north up, or back to the direction of travel up. The chosen direction does not change. */
+    fun toggleNorth() {
+        northAnimator?.cancel()
+        northAnimator = ValueAnimator.ofFloat(heading.northness.toFloat(), heading.toggleNorth().toFloat()).apply {
+            duration = NORTH_TURN_MS
+            addUpdateListener {
+                heading.northness = (it.animatedValue as Float).toDouble()
+                invalidate()
+            }
+            start()
+        }
     }
 
     fun zoomBy(levels: Double) {
@@ -76,7 +94,10 @@ class MiniMapView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun release() = tiles.shutdown()
+    fun release() {
+        northAnimator?.cancel()
+        tiles.shutdown()
+    }
 
     private val dp = resources.displayMetrics.density
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -93,6 +114,9 @@ class MiniMapView(context: Context) : View(context) {
         color = Color.BLACK; textSize = 12f * dp; textAlign = Paint.Align.CENTER; isFakeBoldText = true
     }
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 255, 255) }
+    private val badgeEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.LTGRAY; strokeWidth = dp; style = Paint.Style.STROKE
+    }
     private val creditPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.DKGRAY; textSize = 9f * dp }
 
     /** Until a tile loads, shows the same place from another zoom level, so the map does not go blank while zooming. */
@@ -121,10 +145,11 @@ class MiniMapView(context: Context) : View(context) {
         val h = height.toFloat()
         canvas.drawRect(0f, 0f, w, h, emptyPaint)
 
-        val grid = TileGrid(width, height, dp, zoom, mx, my, bearingUp)
+        val up = heading.up
+        val grid = TileGrid(width, height, dp, zoom, mx, my, up)
         canvas.save()
         canvas.translate(w / 2f, h / 2f)
-        canvas.rotate(-bearingUp.toFloat())
+        canvas.rotate(-up.toFloat())
         val rect = RectF()
         val size = grid.tileSize.toFloat()
         for (tile in grid.tiles) {
@@ -137,8 +162,10 @@ class MiniMapView(context: Context) : View(context) {
         }
         canvas.restore()
 
-        // Direction of travel: always up the screen. The long line is for lining the map up with the street.
-        canvas.drawLine(w / 2f, 0f, w / 2f, h / 2f - 46f * dp, linePaint)
+        // Direction of travel: up the screen, unless north is up. The long line is for lining it up with the street.
+        canvas.save()
+        canvas.rotate(heading.arrow.toFloat(), w / 2f, h / 2f)
+        canvas.drawLine(w / 2f, h / 2f - hypot(w, h) / 2f, w / 2f, h / 2f - 46f * dp, linePaint)
         val mid = Path().apply {
             moveTo(w / 2f, h / 2f - 46f * dp)
             lineTo(w / 2f - 11f * dp, h / 2f - 24f * dp)
@@ -146,6 +173,7 @@ class MiniMapView(context: Context) : View(context) {
             close()
         }
         canvas.drawPath(mid, arrowPaint)
+        canvas.restore()
         // Crosshair.
         val r = 14f * dp
         canvas.drawCircle(w / 2f, h / 2f, r, crossPaint)
@@ -154,16 +182,17 @@ class MiniMapView(context: Context) : View(context) {
         canvas.drawLine(w / 2f, h / 2f - 2 * r, w / 2f, h / 2f - r * 0.4f, crossPaint)
         canvas.drawLine(w / 2f, h / 2f + r * 0.4f, w / 2f, h / 2f + 2 * r, crossPaint)
 
-        // North badge, rotated with the map, plus the heading that is up.
-        val bx = w - 26f * dp
-        val by = 26f * dp
-        canvas.drawCircle(bx, by, 18f * dp, badgePaint)
+        // North badge, rotated with the map, plus the direction of travel. NavOverlay puts the button over it.
+        val bx = w - COMPASS_CENTER_DP * dp
+        val by = COMPASS_CENTER_DP * dp
+        canvas.drawCircle(bx, by, 24f * dp, badgePaint)
+        canvas.drawCircle(bx, by, 24f * dp, badgeEdgePaint)
         canvas.save()
-        canvas.rotate(-bearingUp.toFloat(), bx, by)
+        canvas.rotate(-up.toFloat(), bx, by)
         canvas.drawText("N", bx, by - 4f * dp, textPaint)
         canvas.drawLine(bx, by - 2f * dp, bx, by + 12f * dp, crossPaint)
         canvas.restore()
-        canvas.drawText("%.0f°".format(bearingUp), bx, by + 34f * dp, textPaint)
+        canvas.drawText("%.0f°".format(heading.travel), bx, by + 40f * dp, textPaint)
 
         canvas.drawText("© OpenStreetMap contributors", 6f * dp, h - 6f * dp, creditPaint)
     }
@@ -209,7 +238,7 @@ class MiniMapView(context: Context) : View(context) {
                     if (twisting || kotlin.math.abs(twisted) > MIN_TWIST_DEG) {
                         twisting = true
                         headingSetByUser = true
-                        bearingUp = ((bearingUp - dA) % 360.0 + 360.0) % 360.0
+                        heading.turnOnScreen(dA)
                     }
                     lastX = fx; lastY = fy; lastSpan = span; lastAngle = angle
                 } else if (!twoFinger) {
@@ -223,7 +252,7 @@ class MiniMapView(context: Context) : View(context) {
     }
 
     private fun pan(dx: Float, dy: Float) {
-        val (mxd, myd) = WebMercator.rotate(dx.toDouble(), dy.toDouble(), bearingUp)
+        val (mxd, myd) = WebMercator.rotate(dx.toDouble(), dy.toDouble(), heading.up)
         val scale = WebMercator.TILE_SIZE * 2.0.pow(zoom)
         mx -= mxd / scale
         my = (my - myd / scale).coerceIn(0.0, 1.0)
@@ -248,6 +277,9 @@ class MiniMapView(context: Context) : View(context) {
     }
 
     companion object {
+        /** Distance of the compass centre from the top and the right edge. */
+        const val COMPASS_CENTER_DP = 38f
+        private const val NORTH_TURN_MS = 300L
         private const val MIN_TWIST_DEG = 4.0
         private const val MAX_STAND_IN_LEVELS = 4
         private const val MIN_ZOOM = 3.0

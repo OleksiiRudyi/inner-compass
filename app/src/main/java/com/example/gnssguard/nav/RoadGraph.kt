@@ -1,16 +1,13 @@
 package com.example.gnssguard.nav
 
-import java.io.DataInputStream
-import java.io.InputStream
-import java.util.zip.GZIPInputStream
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 
 /**
- * Drivable roads (OpenStreetMap, from main streets to courtyard driveways) as a graph, read from the
- * compact file made by tools/roads/build.py. Flat arrays, because a city has some 200 000 road pieces.
+ * Drivable roads (OpenStreetMap, from main streets to courtyard driveways) as a graph, joined
+ * from squares of the map ([RoadTiles]). Flat arrays, because the squares around a city have some 300 000 road pieces.
  *
  * An edge is a piece of road between two junctions; "s" is the distance in metres from its first point.
  * Roads that only cross on the map (bridges, tunnels) share no node, so one cannot turn between them.
@@ -24,7 +21,10 @@ class RoadGraph private constructor(
     private val lon: IntArray,
     /** Distance of every point from the start of its edge. */
     private val along: FloatArray,
-    nodeCount: Int
+    nodeCount: Int,
+    private val tiles: List<RoadTile.Key>,
+    /** First edge of each of the [tiles], plus the number of edges at the end. */
+    private val firstEdge: IntArray
 ) {
     val edgeCount: Int get() = from.size
 
@@ -73,6 +73,13 @@ class RoadGraph private constructor(
             if (cellStart[y * cols + x + 1] > cellStart[y * cols + x]) return true
         }
         return false
+    }
+
+    /** The number that [edge] of this graph has in [other], or -1 if its square of the map is not loaded there. */
+    fun edgeIn(other: RoadGraph, edge: Int): Int {
+        val here = tiles.indices.first { edge < firstEdge[it + 1] }
+        val there = other.tiles.indexOf(tiles[here])
+        return if (there < 0) -1 else other.firstEdge[there] + edge - firstEdge[here]
     }
 
     fun length(edge: Int): Double = along[firstPoint[edge + 1] - 1].toDouble()
@@ -146,37 +153,40 @@ class RoadGraph private constructor(
         private const val CELL_LON = 3000
         private val METERS_PER_MICRODEGREE = Math.toRadians(1e-6) * DeadReckoningEngine.EARTH_RADIUS_M
 
-        /** Reads and closes [input] (gzip). */
-        fun read(input: InputStream): RoadGraph = DataInputStream(GZIPInputStream(input, 1 shl 16).buffered(1 shl 16)).use { d ->
-            require(d.readInt() == MAGIC) { "not a road file" }
-            val nodes = d.readInt()
-            val edges = d.readInt()
+        /** Joins squares of the road map into one graph; roads meet where their junction numbers are the same. */
+        fun join(tiles: List<RoadTile>): RoadGraph {
+            val edges = tiles.sumOf { it.from.size }
+            val points = tiles.sumOf { it.lat.size }
+            // Junction numbers of the whole country -> 0, 1, 2...
+            val all = IntArray(edges * 2)
+            var k = 0
+            for (t in tiles) { t.from.copyInto(all, k); k += t.from.size; t.to.copyInto(all, k); k += t.to.size }
+            all.sort()
+            var nodes = 0
+            for (i in all.indices) if (i == 0 || all[i] != all[i - 1]) all[nodes++] = all[i]
+
             val from = IntArray(edges); val to = IntArray(edges); val flags = ByteArray(edges)
             val first = IntArray(edges + 1)
-            var lat = IntArray(edges * 4); var lon = IntArray(edges * 4); var along = FloatArray(edges * 4)
+            val lat = IntArray(points); val lon = IntArray(points); val along = FloatArray(points)
+            val firstEdge = IntArray(tiles.size + 1)
+            var e = 0
             var p = 0
-            for (e in 0 until edges) {
-                from[e] = d.readInt(); to[e] = d.readInt(); flags[e] = d.readByte()
-                val n = d.readUnsignedShort()
-                if (p + n > lat.size) {
-                    val size = maxOf(lat.size * 2, p + n)
-                    lat = lat.copyOf(size); lon = lon.copyOf(size); along = along.copyOf(size)
+            for ((n, t) in tiles.withIndex()) {
+                t.flags.copyInto(flags, e); t.lat.copyInto(lat, p); t.lon.copyInto(lon, p)
+                for (i in t.from.indices) {
+                    from[e] = all.binarySearch(t.from[i], 0, nodes)
+                    to[e] = all.binarySearch(t.to[i], 0, nodes)
+                    first[e] = p + t.firstPoint[i]
+                    for (q in first[e] + 1 until p + t.firstPoint[i + 1]) along[q] = along[q - 1] + (hypot(
+                        (lat[q] - lat[q - 1]).toDouble(), (lon[q] - lon[q - 1]) * cos(Math.toRadians(lat[q] / 1e6))
+                    ) * METERS_PER_MICRODEGREE).toFloat()
+                    e++
                 }
-                first[e] = p
-                lat[p] = d.readInt(); lon[p] = d.readInt(); along[p] = 0f
-                p++
-                for (i in 1 until n) {
-                    val dy = d.readShort().toInt(); val dx = d.readShort().toInt()
-                    lat[p] = lat[p - 1] + dy; lon[p] = lon[p - 1] + dx
-                    along[p] = along[p - 1] +
-                        (hypot(dy.toDouble(), dx * cos(Math.toRadians(lat[p] / 1e6))) * METERS_PER_MICRODEGREE).toFloat()
-                    p++
-                }
+                p += t.lat.size
+                firstEdge[n + 1] = e
             }
             first[edges] = p
-            RoadGraph(from, to, flags, first, lat.copyOf(p), lon.copyOf(p), along.copyOf(p), nodes)
+            return RoadGraph(from, to, flags, first, lat, lon, along, nodes, tiles.map { it.key }, firstEdge)
         }
-
-        private const val MAGIC = 0x52443031 // "RD01"
     }
 }

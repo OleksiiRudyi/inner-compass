@@ -6,7 +6,8 @@ import java.time.Instant
  * One row of gnss_nav_<session>.csv: what the app's own navigation believed, and what the user did.
  *
  * Events: ESTIMATE (once a second while navigation is on), PICKER_OPEN, IM_HERE, PICKER_CLOSED
- * (closed without setting a position), NAV_ON, NAV_OFF, SEND_TO_MAPS_ON / _OFF.
+ * (closed without setting a position), NAV_ON, NAV_OFF, SEND_TO_MAPS_ON / _OFF, AUTO_SAVED / AUTO_GPS (counting starts
+ * from the saved place / the real GPS before "I'm here"; sentToMaps is false until the tap), REMINDER (the signal).
  *
  * For IM_HERE, latitude / longitude / heading are what the user set, and the before* columns are the
  * app's own estimate just before it, so the difference is the drift the user corrected.

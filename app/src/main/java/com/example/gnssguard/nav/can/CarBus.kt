@@ -1,6 +1,7 @@
 package com.example.gnssguard.nav.can
 
 import android.content.Context
+import com.example.gnssguard.nav.CarProfiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * ("I'm here" navigation, CSV recording). The adapter is opened while at least one user holds it
  * and closed (back to RESET, off the bus) when the last one releases it.
  *
+ * The bit rate comes from the car profile, which cannot be changed while someone holds the adapter.
  * Still receive-only: this only fans out frames from [GsUsbCanReader].
  * acquire/release/reconnect: main thread.
  */
@@ -29,7 +31,7 @@ object CarBus {
 
     fun acquire(context: Context, user: String) {
         users += user
-        val r = reader ?: GsUsbCanReader(context.applicationContext, ::dispatch) { _state.value = it }.also { reader = it }
+        val r = reader ?: GsUsbCanReader(context.applicationContext, CarProfiles.get(context).bitrate, ::dispatch) { _state.value = it }.also { reader = it }
         r.start()
     }
 

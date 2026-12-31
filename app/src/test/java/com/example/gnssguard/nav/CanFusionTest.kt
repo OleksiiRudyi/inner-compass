@@ -61,15 +61,17 @@ private fun yawFrame(degS: Double) = honda(0x097, ByteArray(8).also { val r = 32
 private fun gearFrame(reverse: Boolean) = honda(0x188, hex(if (reverse) "070600020000" else "070100080000"))
 private fun wheelsFrame(moving: Boolean) = honda(0x1D0, hex(if (moving) "05820B1815E02CA0" else "0000000000000000"))
 
-class HondaFCanDecoderTest {
-    private class Rec : HondaFCanDecoder.Sink {
+class CarCanDecoderTest {
+    private val accord = CarProfile.parse(java.io.File("src/main/assets/cars/honda_accord_2011.json").readText())
+
+    private class Rec : CarCanDecoder.Sink {
         val speeds = ArrayList<Pair<Double, Boolean>>()
         val yaws = ArrayList<Double>()
         override fun onCanSpeed(signedMps: Double, wheelsStopped: Boolean, timestampNanos: Long) { speeds += signedMps to wheelsStopped }
         override fun onCanYaw(degPerSecCw: Double, timestampNanos: Long) { yaws += degPerSecCw }
     }
 
-    private fun drive(dec: HondaFCanDecoder, seconds: Double, kph: Double, yaw: Double, reverse: Boolean, moving: Boolean, t0: Long = 0L): Long {
+    private fun drive(dec: CarCanDecoder, seconds: Double, kph: Double, yaw: Double, reverse: Boolean, moving: Boolean, t0: Long = 0L): Long {
         var t = t0
         val n = (seconds * 100).toInt()
         for (i in 0 until n) {
@@ -84,7 +86,7 @@ class HondaFCanDecoderTest {
     }
 
     @Test fun decimatesToTenAndTwentyFiveHz() {
-        val r = Rec(); val dec = HondaFCanDecoder(r)
+        val r = Rec(); val dec = CarCanDecoder(accord, r)
         drive(dec, 10.0, 36.0, 2.0, reverse = false, moving = true)
         assertEquals(100.0, r.speeds.size.toDouble(), 12.0)  // ~10 Hz
         assertEquals(250.0, r.yaws.size.toDouble(), 60.0)    // 20-25 Hz
@@ -94,20 +96,20 @@ class HondaFCanDecoderTest {
     }
 
     @Test fun reverseMakesSpeedNegative() {
-        val r = Rec(); val dec = HondaFCanDecoder(r)
+        val r = Rec(); val dec = CarCanDecoder(accord, r)
         drive(dec, 1.0, 5.0, 0.0, reverse = true, moving = true)
         assertTrue(r.speeds.last().first < 0)
         assertEquals(-5.0 / 3.6, r.speeds.last().first, 1e-6)
     }
 
     @Test fun standstillFlag() {
-        val r = Rec(); val dec = HondaFCanDecoder(r)
+        val r = Rec(); val dec = CarCanDecoder(accord, r)
         drive(dec, 1.0, 0.0, 0.14, reverse = false, moving = false)
         assertTrue(r.speeds.last().second)
     }
 
     @Test fun badChecksumIsDropped() {
-        val r = Rec(); val dec = HondaFCanDecoder(r)
+        val r = Rec(); val dec = CarCanDecoder(accord, r)
         val f = speedFrame(50.0); f[7] = (f[7].toInt() xor 1).toByte()
         for (i in 0..20) dec.onFrame(0x158, f, 0, 8, i * 10 * MS)
         assertTrue(r.speeds.isEmpty())
@@ -145,6 +147,14 @@ class HeadingFusionTest {
         val t = run(f, eng, 0, 60.0, 0.0, 0.0, wheelsStopped = true)
         assertEquals(0.3, f.status(t).phoneBiasDegS, 0.02)
         assertTrue(f.status(t).canLive)
+    }
+
+    @Test fun standingCarDoesNotTurnWhileThePhoneBiasIsUnknown() {
+        val eng = DeadReckoningEngine(); val f = HeadingFusion(eng)
+        var t = run(f, eng, 0, 3.0, 0.0, 0.0, wheelsStopped = true)
+        eng.anchor(50.45, 30.52, 90.0, t)
+        t = run(f, eng, t, 90.0, 0.0, 0.0, wheelsStopped = true)
+        assertEquals(90.0, eng.estimate(t).headingDegrees, 1e-6)
     }
 
     @Test fun doesNotLearnBiasWhileCreepingWithWheelsAtZero() {

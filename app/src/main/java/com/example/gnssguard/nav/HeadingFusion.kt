@@ -29,7 +29,12 @@ import kotlin.math.sqrt
  *
  * Units inside: deg/s, positive = clockwise. Thread-safe (phone sensor thread + USB thread).
  */
-class HeadingFusion(private val engine: DeadReckoningEngine) {
+class HeadingFusion(
+    private val engine: DeadReckoningEngine,
+    /** What the car's yaw sensor shows at rest, and its extra error while moving, deg/s. From the [CarProfile]. */
+    private val stopBias: Double = CanSignals.CAN_YAW_STOP_BIAS_DEG_S,
+    private val movingOffset: Double = CanSignals.CAN_YAW_MOVING_OFFSET_DEG_S
+) {
 
     private val lock = Any()
 
@@ -38,8 +43,8 @@ class HeadingFusion(private val engine: DeadReckoningEngine) {
     private var lastPhoneNanos = NEVER
 
     // Car yaw sensor
-    private var canBias = CanSignals.CAN_YAW_STOP_BIAS_DEG_S
-    private var canRaw1s = CanSignals.CAN_YAW_STOP_BIAS_DEG_S
+    private var canBias = stopBias
+    private var canRaw1s = stopBias
     private var canCorrected = 0.0
     private var lastCanNanos = NEVER
 
@@ -100,6 +105,12 @@ class HeadingFusion(private val engine: DeadReckoningEngine) {
                 return
             }
             if (cleanStop(t) && abs(p) < BIAS_MAX_RATE_DEG_S) phoneBias += dt / PHONE_BIAS_TAU_S * (p - phoneBias)
+            // The car stands still, so it cannot turn. The phone's bias can jump by 0.6 deg/s between drives, and until it
+            // was learned the heading turned by 24 deg at the kerb (2026-12-26 evening drive).
+            if (cleanStop(t)) {
+                engine.onHeadingRate(MotionSource.PHONE_GYRO_CAN_YAW, 0.0, t)
+                return
+            }
             val phone = p - phoneBias
             phoneMinusCar += dt / COMPLEMENTARY_TAU_S * ((phone - canCorrected) - phoneMinusCar)
             engine.onHeadingRate(MotionSource.PHONE_GYRO_CAN_YAW, Math.toRadians(phone - phoneMinusCar), t)
@@ -111,7 +122,7 @@ class HeadingFusion(private val engine: DeadReckoningEngine) {
         }
     }
 
-    /** Raw 0x097 yaw rate (deg/s clockwise), ~25 Hz from [HondaFCanDecoder]. */
+    /** Raw 0x097 yaw rate (deg/s clockwise), ~25 Hz from [CarCanDecoder]. */
     fun onCanYaw(rawDegPerSec: Double, t: Long) = synchronized(lock) {
         val dt = if (lastCanNanos != NEVER) ((t - lastCanNanos) / 1e9).coerceIn(0.0, MAX_DT_S) else 0.0
         lastCanNanos = t
@@ -119,12 +130,12 @@ class HeadingFusion(private val engine: DeadReckoningEngine) {
         if (cleanStop(t)) {
             canBias += dt / CAN_BIAS_TAU_S * (rawDegPerSec - canBias)
             canBias = canBias.coerceIn(
-                CanSignals.CAN_YAW_STOP_BIAS_DEG_S - CAN_BIAS_MAX_DRIFT_DEG_S,
-                CanSignals.CAN_YAW_STOP_BIAS_DEG_S + CAN_BIAS_MAX_DRIFT_DEG_S
+                stopBias - CAN_BIAS_MAX_DRIFT_DEG_S,
+                stopBias + CAN_BIAS_MAX_DRIFT_DEG_S
             )
         }
         val moving = !wheelsStoppedNow(t)
-        canCorrected = rawDegPerSec - canBias - if (moving) CanSignals.CAN_YAW_MOVING_OFFSET_DEG_S else 0.0
+        canCorrected = rawDegPerSec - canBias - if (moving) movingOffset else 0.0
         // Phone gyro silent (no sensor, or service paused it): the car's sensor drives the heading.
         if (t - lastPhoneNanos > SOURCE_TIMEOUT_NANOS) {
             engine.onHeadingRate(MotionSource.CAN_YAW, Math.toRadians(canCorrected), t)

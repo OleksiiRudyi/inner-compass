@@ -20,7 +20,7 @@ enum class MockScope {
 /**
  * Publishes the dead-reckoned position as Android mock locations so Google Maps and Waze follow it.
  *
- * Needs GNSS Resilience selected in Developer options > "Select mock location app".
+ * Needs Inner Compass selected in Developer options > "Select mock location app".
  * [MockScope.GOOGLE] uses the mock mode of Google Play services. If that fails, [onGoogleFailed] is
  * called and the caller can go on with [MockScope.WHOLE_PHONE], where test providers replace GPS / network /
  * fused for every app, and the GNSS chip's NMEA stops too (seen on the S24, 2026-12-25).
@@ -141,6 +141,6 @@ class MockLocationPublisher(private val context: Context, private val onGoogleFa
 
     private companion object {
         const val NOT_MOCK_APP =
-            "Select GNSS Resilience as the mock location app: Settings > Developer options > Select mock location app."
+            "Select Inner Compass as the mock location app: Settings > Developer options > Select mock location app."
     }
 }

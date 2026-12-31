@@ -19,7 +19,7 @@ import kotlin.math.sin
  *
  * Input is only the odometer and heading of [DeadReckoningEngine.Motion]. Pure Kotlin, one thread.
  */
-class RoadMatcher(private val roads: RoadGraph, seed: Long = 1) {
+class RoadMatcher(private var roads: RoadGraph, seed: Long = 1) {
 
     data class Match(
         val latitude: Double,
@@ -46,8 +46,14 @@ class RoadMatcher(private val roads: RoadGraph, seed: Long = 1) {
     var match: Match? = null
         private set
 
-    /** Starts from an "I'm here" tap. [motion] is the dead reckoning at that moment. */
-    fun start(latitude: Double, longitude: Double, headingDegrees: Double, motion: DeadReckoningEngine.Motion) {
+    /**
+     * Starts from an "I'm here" tap. [motion] is the dead reckoning at that moment. [otherHeading] is the direction the
+     * app itself had here, if the user set another one: some guesses keep it, and the first turns show which was right.
+     */
+    fun start(
+        latitude: Double, longitude: Double, headingDegrees: Double, motion: DeadReckoningEngine.Motion,
+        otherHeading: Double? = null
+    ) {
         lastOdometer = motion.odometerMeters
         heading = motion.headingDegrees
         for (i in 0 until N) {
@@ -56,7 +62,8 @@ class RoadMatcher(private val roads: RoadGraph, seed: Long = 1) {
                 random.nextGaussian() * START_POSITION_M, 90.0
             )
             // Some guesses assume that the direction was set badly.
-            val h = headingDegrees + random.nextGaussian() * if (i % 4 == 0) START_BAD_HEADING_DEG else START_HEADING_DEG
+            val h = (if (otherHeading != null && i % 4 == 1) otherHeading else headingDegrees) +
+                random.nextGaussian() * if (i % 4 == 0) START_BAD_HEADING_DEG else START_HEADING_DEG
             lat[i] = la; lon[i] = lo
             correction[i] = wrap(h - heading)
             edge[i] = OFF_ROAD
@@ -69,6 +76,15 @@ class RoadMatcher(private val roads: RoadGraph, seed: Long = 1) {
     }
 
     fun stop() { match = null }
+
+    /** Goes on with other squares of the same road map; every guess stays on its road. */
+    fun useRoads(other: RoadGraph) {
+        if (match != null) for (i in 0 until N) if (edge[i] != OFF_ROAD) {
+            val same = roads.edgeIn(other, edge[i])
+            if (same < 0) leaveRoad(i) else edge[i] = same
+        }
+        roads = other
+    }
 
     /** Call often (10 times a second); does the work every [STEP_M] metres driven. */
     fun update(motion: DeadReckoningEngine.Motion) {

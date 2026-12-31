@@ -113,7 +113,7 @@ class NavOverlay(
         bubbleParams = params
     }
 
-    /** Short status in the bubble, e.g. current DR speed. Orange when the direction needs checking. */
+    /** Short status in the bubble, e.g. current DR speed. Orange when the user should check or confirm the position. */
     fun setBubbleText(text: String, anchored: Boolean, checkDirection: Boolean = false) {
         bubble?.let {
             it.text = text
@@ -152,11 +152,18 @@ class NavOverlay(
             root.addView(view, FrameLayout.LayoutParams(w, h, gravity).apply { setMargins(px(x), px(y), px(x), px(y)) })
 
         place(mapButton("☰  Menu") { toggleMenu() }, px(104), px(52), Gravity.TOP or Gravity.START)
-        // Turn the map until the street runs along the dashed line.
+        // The compass is drawn by the map; this is only its touch area.
+        val compass = View(context).apply {
+            contentDescription = "Turn the map to north or back"
+            setOnClickListener { mapView.toggleNorth() }
+        }
+        val compassMargin = MiniMapView.COMPASS_CENTER_DP.toInt() - COMPASS_TOUCH_DP / 2
+        place(compass, px(COMPASS_TOUCH_DP), px(COMPASS_TOUCH_DP), Gravity.TOP or Gravity.END, compassMargin, compassMargin)
+        // Turn the map (or the arrow, when north is up) until the street runs along the dashed line.
         val turn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(mapButton("⟲") { mapView.turnBy(TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)))
-            addView(mapButton("⟳") { mapView.turnBy(-TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)).apply { topMargin = px(8) })
+            addView(mapButton("⟲") { mapView.turnBy(-TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)))
+            addView(mapButton("⟳") { mapView.turnBy(TURN_STEP_DEG) }, LinearLayout.LayoutParams(px(56), px(56)).apply { topMargin = px(8) })
         }
         place(turn, WRAP, WRAP, Gravity.CENTER_VERTICAL or Gravity.START)
         val zoom = LinearLayout(context).apply {
@@ -174,7 +181,7 @@ class NavOverlay(
             background = GradientDrawable().apply { cornerRadius = 14f * dp; setColor(Color.rgb(46, 125, 50)) }
             setOnClickListener {
                 val error = callbacks.onImHere(
-                    mapView.centerLatitude, mapView.centerLongitude, mapView.bearingUp, mapView.headingSetByUser
+                    mapView.centerLatitude, mapView.centerLongitude, mapView.travelBearing, mapView.headingSetByUser
                 )
                 if (error == null) hidePanel() else showError(error)
             }
@@ -216,7 +223,7 @@ class NavOverlay(
             elevation = 10f * dp
         }
         box.addView(TextView(context).apply {
-            text = "Drag the map so the cross is on your spot. Turn it so your street runs along the dashed line, away from you."
+            text = "Drag the map so the cross is on your spot. Turn it so your street runs along the dashed line, away from you. Tap the compass for north up; the arrow keeps your direction."
             textSize = 13f
             setTextColor(Color.DKGRAY)
         })
@@ -247,7 +254,7 @@ class NavOverlay(
             mapsButton.text = mapsLabel()
         }
         box.addView(mapsButton, LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) })
-        fun scopeLabel() = if (callbacks.mockWholePhone()) "Position for: all apps (no real GPS)" else "Position for: Google Maps"
+        fun scopeLabel() = if (callbacks.mockWholePhone()) "Position for: all apps, always" else "Position for: auto (real GPS kept while good)"
         val scopeButton = smallButton(scopeLabel()) {}
         scopeButton.setOnClickListener {
             callbacks.onMockWholePhone(!callbacks.mockWholePhone())?.let { showError(it) }
@@ -262,7 +269,7 @@ class NavOverlay(
         }
         box.addView(roadsButton, LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) })
         box.addView(
-            smallButton("Turn off \"I'm here\"") { callbacks.onTurnOff() },
+            smallButton("Back to real GPS") { callbacks.onTurnOff() },
             LinearLayout.LayoutParams(MATCH, px(48)).apply { topMargin = px(8) }
         )
         return box
@@ -354,6 +361,7 @@ class NavOverlay(
         private const val MATCH = FrameLayout.LayoutParams.MATCH_PARENT
         private const val WRAP = FrameLayout.LayoutParams.WRAP_CONTENT
         private const val TURN_STEP_DEG = 5.0
+        private const val COMPASS_TOUCH_DP = 60
         val SPEED_PRESETS = listOf(0, 20, 40, 60, 80, 100)
     }
 }

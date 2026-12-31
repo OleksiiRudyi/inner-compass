@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "name": "Honda Accord 2011 2.4 automatic",
+  "status": "verified",
+  "bitrate": 500000,
+  "checksum": "honda",
+  "speed": { "id": "0x158", "start": 7, "length": 16, "order": "big", "signed": false, "scale": 0.01, "offset": 0, "unit": "km/h" },
+  "yaw": { "id": "0x097", "start": 7, "length": 16, "order": "big", "signed": false, "scale": 0.00372, "offset": -121.89696, "unit": "deg/s", "positive": "right", "stopBias": 0.14, "movingOffset": 0.0435 },
+  "wheels": { "id": "0x1D0", "fields": [ { "start": 7, "length": 15 }, { "start": 8, "length": 15 }, { "start": 25, "length": 15 }, { "start": 42, "length": 15 } ], "order": "big", "stoppedValue": 0 },
+  "reverse": { "id": "0x188", "start": 31, "length": 8, "order": "big", "equals": [2] }
+}

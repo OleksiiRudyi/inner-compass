@@ -30,3 +30,10 @@ local.properties
 # Folder with gnss recordings
 /GNSS_data
 
+# CAN recordings of real drives
+/tools/can_capture/captures/
+/tools/can_capture/decoded/
+
+# Caches
+__pycache__/
+.kotlin/

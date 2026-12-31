@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.GnssGuard" parent="android:style/Theme.Material.Light.NoActionBar" />
+    <!-- The main screen is dark by default, so its window starts dark too. The floating map keeps the theme above. -->
+    <style name="Theme.GnssGuard.Main" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/main_background</item>
+    </style>
+    <color name="main_background">#111418</color>
 </resources>
