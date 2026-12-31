@@ -10,6 +10,8 @@ From the repository root:
 ./gradlew :app:testDebugUnitTest --tests com.example.gnssguard.GnssOfflineReplayTest
 ```
 
+The recordings are not in the repository. Without a `GNSS_data/` folder the test is skipped.
+
 The test discovers pairs named `gnss_log_<session>.csv` and `gnss_measurements_<session>.csv`. The scenario label is the session suffix with its file timestamp prefix removed. It writes one `<scenario>_detector_replay.csv` per pair and a `summary.md` into `GNSS_data/replay_output/`; the report includes the raw row count and maximum nearest-time alignment offset for each pair.
 
 ## Timestamp and raw feature mapping

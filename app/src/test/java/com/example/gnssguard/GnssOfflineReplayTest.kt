@@ -2,6 +2,7 @@ package com.example.gnssguard
 
 import android.location.GnssMeasurement
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.BufferedReader
 import java.io.File
@@ -16,7 +17,9 @@ import kotlin.math.sqrt
 class GnssOfflineReplayTest {
     @Test
     fun replayAllPairedCsvScenarios() {
+        // The recordings show real drives, so they are not in the repository: without them the test is skipped.
         val repositoryRoot = findRepositoryRoot()
+        assumeTrue("No GNSS_data folder with recordings", repositoryRoot != null)
         val dataDirectory = File(repositoryRoot, "GNSS_data")
         val snapshotFiles = dataDirectory.listFiles()
             .orEmpty()
@@ -299,13 +302,13 @@ class GnssOfflineReplayTest {
 
     private fun DetectorState.stateLabel() = "${integrity.name}/${quality.name}/${recoveryPhase.name}"
 
-    private fun findRepositoryRoot(): File {
+    private fun findRepositoryRoot(): File? {
         var directory = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (true) {
             if (File(directory, "AGENTS.md").isFile && File(directory, "GNSS_data").isDirectory) return directory
             directory = directory.parentFile ?: break
         }
-        error("Could not find repository root containing AGENTS.md and GNSS_data")
+        return null
     }
 
     private fun readCsv(file: File): List<Map<String, String>> =
