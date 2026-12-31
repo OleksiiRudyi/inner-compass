@@ -34,6 +34,11 @@ local.properties
 /tools/can_capture/captures/
 /tools/can_capture/decoded/
 
+# Working notes kept only on the Mac
+/CANable_Pro_Technical_Project_description.txt
+/gnss_phase1_*
+/tools/can_capture/can_capture_old.py
+
 # Caches
 __pycache__/
 .kotlin/
