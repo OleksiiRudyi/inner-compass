@@ -16,7 +16,7 @@ Prototype, built for a Samsung Galaxy S24 and a 2011 Honda Accord.
 
 ## The problem
 
-In Kyiv, GPS is often unusable:
+In Ukraine, GPS is often unusable:
 
 - **Spoofing:** fake satellite signals make the phone believe it is somewhere else, for example in Lima, Peru.
 - **Jamming:** the signal is drowned out and the phone has no position at all.
