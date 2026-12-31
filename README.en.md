@@ -6,7 +6,7 @@
 <p align="center"><img src="docs/photo.jpg" width="720" alt="Inner Compass"></p>
 -->
 
-[![Latest release](https://img.shields.io/github/v/release/OleksiiRudyi/GNSS-fix?label=APK)](https://github.com/OleksiiRudyi/GNSS-fix/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/OleksiiRudyi/inner-compass?label=APK)](https://github.com/OleksiiRudyi/inner-compass/releases/latest)
 [![Code: MIT license](https://img.shields.io/badge/code-MIT-blue)](LICENSE)
 [![Donate](https://img.shields.io/badge/%E2%99%A5-Donate-e0475b)](https://donatello.to/oleksiir)
 
@@ -70,7 +70,7 @@ The app still works, but roughly: the direction comes from the phone alone, the 
 
 You need a phone with Android 10 or newer. Data from the car also needs a CANable Pro adapter and a [compatible car](COMPATIBILITY.md#compatible-cars).
 
-1. On the phone, open the [latest release](https://github.com/OleksiiRudyi/GNSS-fix/releases/latest) and download the `.apk` file.
+1. On the phone, open the [latest release](https://github.com/OleksiiRudyi/inner-compass/releases/latest) and download the `.apk` file.
 2. Open the downloaded file. Android will ask you to allow installing from this source, because the app is not on Google Play.
 3. To update, install the new file over the old one: the settings are kept.
 

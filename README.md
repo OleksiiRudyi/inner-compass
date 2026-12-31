@@ -6,7 +6,7 @@
 <p align="center"><img src="docs/photo.jpg" width="720" alt="Inner Compass"></p>
 -->
 
-[![Останній випуск](https://img.shields.io/github/v/release/OleksiiRudyi/GNSS-fix?label=APK)](https://github.com/OleksiiRudyi/GNSS-fix/releases/latest)
+[![Останній випуск](https://img.shields.io/github/v/release/OleksiiRudyi/inner-compass?label=APK)](https://github.com/OleksiiRudyi/inner-compass/releases/latest)
 [![Код: ліцензія MIT](https://img.shields.io/badge/code-MIT-blue)](LICENSE)
 [![Подякувати](https://img.shields.io/badge/%E2%99%A5-%D0%9F%D0%BE%D0%B4%D1%8F%D0%BA%D1%83%D0%B2%D0%B0%D1%82%D0%B8-e0475b)](https://donatello.to/oleksiir)
 
@@ -70,7 +70,7 @@ Android-апка, з якою навігація в машині працює н
 
 Потрібен телефон з Android 10 або новішим. Для даних з машини потрібні ще адаптер CANable Pro і [сумісна машина](COMPATIBILITY.md).
 
-1. Відкрий на телефоні [останній випуск](https://github.com/OleksiiRudyi/GNSS-fix/releases/latest) і завантаж файл `.apk`.
+1. Відкрий на телефоні [останній випуск](https://github.com/OleksiiRudyi/inner-compass/releases/latest) і завантаж файл `.apk`.
 2. Відкрий завантажений файл. Android попросить дозволити встановлення з цього джерела, бо апки немає в Google Play.
 3. Щоб оновити апку, встанови новий файл поверх старого: налаштування збережуться.
 
